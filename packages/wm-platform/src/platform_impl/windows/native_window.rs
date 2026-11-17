@@ -1047,7 +1047,7 @@ mod tests {
       MinimizeAction::Wait
     );
     assert_eq!(
-      tracker.next_action(start + MINIMIZE_GRACE - Duration::from_millis(1)),
+      tracker.next_action(start + Duration::from_millis(499)),
       MinimizeAction::Wait
     );
   }
