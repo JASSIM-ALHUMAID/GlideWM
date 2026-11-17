@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
 use uuid::Uuid;
@@ -233,38 +233,53 @@ fn redraw_containers(
       .unique_by(|window| window.id())
       .collect::<Vec<_>>();
 
-    let descendant_focus_order = state
+    // Position of each container in the tree's focus order, so that the
+    // sort below doesn't scan the focus order for every window.
+    let focus_positions = state
       .root_container
       .descendant_focus_order()
-      .collect::<Vec<_>>();
+      .enumerate()
+      .map(|(position, container)| (container.id(), position))
+      .collect::<HashMap<_, _>>();
 
     // Sort the windows to update by their focus order. The most recently
     // focused window will be updated first.
     // TODO: To reduce flicker, redraw windows that will be shown first,
     // then redraw the ones to be hidden last.
-    windows.sort_by_key(|window| {
-      descendant_focus_order
-        .iter()
-        .position(|order| order.id() == window.id())
-    });
+    windows
+      .sort_by_key(|window| focus_positions.get(&window.id()).copied());
 
     windows
   };
 
   // Get monitors by their optimal hide corner.
-  let monitors_by_hide_corner = state.monitors_by_hide_corner();
+  let hide_corners = state
+    .monitors_by_hide_corner()
+    .into_iter()
+    .map(|(monitor, hide_corner)| (monitor.id(), hide_corner))
+    .collect::<HashMap<_, _>>();
+
+  let ids_to_redraw = windows_to_redraw
+    .iter()
+    .map(CommonGetters::id)
+    .collect::<HashSet<_>>();
+
+  let ids_to_bring_to_front = windows_to_bring_to_front
+    .iter()
+    .map(CommonGetters::id)
+    .collect::<HashSet<_>>();
 
   for window in windows_to_update.iter().rev() {
-    let should_bring_to_front = windows_to_bring_to_front.contains(window);
+    let should_bring_to_front =
+      ids_to_bring_to_front.contains(&window.id());
+    let should_redraw = ids_to_redraw.contains(&window.id());
 
     let workspace =
       window.workspace().context("Window has no workspace.")?;
 
     let monitor = window.monitor().context("No monitor.")?;
-    let hide_corner = monitors_by_hide_corner
-      .iter()
-      .find(|(m, _)| m.id() == monitor.id())
-      .map(|(_, hide_corner)| hide_corner)
+    let hide_corner = hide_corners
+      .get(&monitor.id())
       .context("Monitor not found in hide corner map.")?;
 
     // Whether the window should be shown above all other windows.
@@ -299,7 +314,7 @@ fn redraw_containers(
     // NOTE: macOS doesn't have a robust public API for setting the z-order
     // of a window. See `NativeWindow::raise` for more details.
     #[cfg(target_os = "windows")]
-    if should_bring_to_front && !windows_to_redraw.contains(window) {
+    if should_bring_to_front && !should_redraw {
       tracing::info!("Updating window z-order: {window}");
 
       if let Err(err) = window.native().set_z_order(&z_order) {
@@ -309,7 +324,7 @@ fn redraw_containers(
 
     // Skip updating the window's position if it only required a z-order
     // change.
-    if !windows_to_redraw.contains(window) {
+    if !should_redraw {
       continue;
     }
 

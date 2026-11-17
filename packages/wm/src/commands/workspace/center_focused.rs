@@ -29,7 +29,7 @@ pub fn center_focused(
   let offset_changed = layouts::scrolling::scroll_descendant_into_view(
     &workspace,
     container,
-    &ScrollAlign::Center,
+    ScrollAlign::Center,
   )?;
 
   if offset_changed {

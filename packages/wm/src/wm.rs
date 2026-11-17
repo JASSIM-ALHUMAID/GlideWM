@@ -46,7 +46,7 @@ use crate::{
     handle_window_title_changed,
   },
   ipc_server::IpcServer,
-  models::{Container, WorkspaceTarget},
+  models::{Container, Workspace, WorkspaceTarget},
   traits::{CommonGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -540,13 +540,11 @@ impl WindowManager {
         workspace,
         new_config,
       } => {
-        let workspace = if let Some(workspace_name) = workspace {
-          state
-            .workspace_by_name(workspace_name)
-            .context("Workspace doesn't exist.")?
-        } else {
-          subject_container.workspace().context("No workspace.")?
-        };
+        let workspace = target_workspace(
+          workspace.as_deref(),
+          &subject_container,
+          state,
+        )?;
         update_workspace_config(&workspace, state, config, new_config)
       }
       InvokeCommand::Resize(args) => {
@@ -652,26 +650,22 @@ impl WindowManager {
         _ => Ok(()),
       },
       InvokeCommand::SetLayout { workspace, layout } => {
-        let workspace = if let Some(workspace_name) = workspace {
-          state
-            .workspace_by_name(workspace_name)
-            .context("Workspace doesn't exist.")?
-        } else {
-          subject_container.workspace().context("No workspace.")?
-        };
+        let workspace = target_workspace(
+          workspace.as_deref(),
+          &subject_container,
+          state,
+        )?;
 
         let behavior = workspace.config().layout_switch;
 
         set_workspace_layout(&workspace, layout, behavior, state)
       }
       InvokeCommand::CycleLayout { workspace } => {
-        let workspace = if let Some(workspace_name) = workspace {
-          state
-            .workspace_by_name(workspace_name)
-            .context("Workspace doesn't exist.")?
-        } else {
-          subject_container.workspace().context("No workspace.")?
-        };
+        let workspace = target_workspace(
+          workspace.as_deref(),
+          &subject_container,
+          state,
+        )?;
 
         let new_layout = workspace.config().layout.next();
 
@@ -856,7 +850,7 @@ impl WindowManager {
           subject_container,
           state,
           config,
-          tiling_direction,
+          *tiling_direction,
         )
       }
       InvokeCommand::WmCycleFocus {
@@ -927,5 +921,78 @@ impl WindowManager {
         tracing::warn!("{:?}", err);
       }
     }
+  }
+}
+
+/// Resolves the workspace that a workspace-targeting command applies to.
+///
+/// Uses the workspace with the given name, or the workspace of
+/// `subject_container` when no name is given.
+fn target_workspace(
+  workspace_name: Option<&str>,
+  subject_container: &Container,
+  state: &WmState,
+) -> anyhow::Result<Workspace> {
+  match workspace_name {
+    Some(workspace_name) => state
+      .workspace_by_name(workspace_name)
+      .context("Workspace doesn't exist."),
+    None => subject_container.workspace().context("No workspace."),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::{commands::container::attach_container, models::Monitor};
+
+  /// Creates a `WmState` with a monitor that has workspaces "1" and "2".
+  fn mock_state() -> (WmState, Workspace, Workspace) {
+    let first = Workspace::mock().call();
+    let second = Workspace::mock().name("2".to_string()).call();
+
+    let monitor = Monitor::mock()
+      .workspaces(vec![first.clone(), second.clone()])
+      .call();
+
+    let state = WmState::mock();
+
+    attach_container(
+      &monitor.into(),
+      &state.root_container.clone().into(),
+      None,
+    )
+    .unwrap();
+
+    (state, first, second)
+  }
+
+  #[test]
+  fn targets_the_named_workspace() {
+    let (state, first, second) = mock_state();
+
+    let target =
+      target_workspace(Some("2"), &first.clone().into(), &state).unwrap();
+
+    assert_eq!(target.id(), second.id());
+  }
+
+  #[test]
+  fn targets_the_workspace_of_the_subject_by_default() {
+    let (state, first, _second) = mock_state();
+
+    let target =
+      target_workspace(None, &first.clone().into(), &state).unwrap();
+
+    assert_eq!(target.id(), first.id());
+  }
+
+  #[test]
+  fn fails_for_an_unknown_workspace_name() {
+    let (state, first, _second) = mock_state();
+
+    let result = target_workspace(Some("3"), &first.into(), &state);
+
+    assert!(result.is_err());
   }
 }

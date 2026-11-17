@@ -24,6 +24,30 @@ use crate::{
 #[derive(Clone)]
 pub struct Workspace(Rc<RefCell<WorkspaceInner>>);
 
+/// How a workspace arranges its direct tiling children.
+///
+/// This is separate from the workspace's configured layout
+/// ([`Workspace::layout`]), which is the user-facing setting.
+///
+/// A workspace whose layout was switched away from scrolling with
+/// `layout_switch: keep` keeps arranging its existing children as a
+/// scrolling strip (see `crate::layouts::groups`), which the layout
+/// setting alone can't express. Modeling it as a variant, instead of a
+/// flag next to the layout, makes the combination of the scrolling layout
+/// and a retained strip unrepresentable: the strip is already the
+/// scrolling layout's own arrangement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TopLevel {
+  /// The direct children are arranged by the workspace's layout.
+  #[default]
+  Native,
+
+  /// The direct children stay a scrolling strip although the workspace's
+  /// layout is another one. Windows opened afterwards are placed in
+  /// layout groups that are arranged by the workspace's layout.
+  RetainedStrip,
+}
+
 #[derive(Debug)]
 struct WorkspaceInner {
   id: Uuid,
@@ -34,7 +58,10 @@ struct WorkspaceInner {
   gaps_config: GapsConfig,
   tiling_direction: TilingDirection,
   scroll_offset: i32,
-  retained_strip: bool,
+
+  /// Invariant: never [`TopLevel::RetainedStrip`] while the config's
+  /// layout is the scrolling layout.
+  top_level: TopLevel,
 }
 
 impl Workspace {
@@ -52,26 +79,48 @@ impl Workspace {
       gaps_config,
       tiling_direction,
       scroll_offset: 0,
-      retained_strip: false,
+      top_level: TopLevel::Native,
     };
 
     Self(Rc::new(RefCell::new(workspace)))
   }
 
-  /// Whether the workspace keeps arranging its top-level children as a
-  /// scrolling strip although its layout was switched away from
-  /// scrolling with `layout_switch: keep`.
+  /// How the workspace arranges its direct tiling children.
   ///
-  /// The existing strip items stay where they are, and windows opened
-  /// afterwards are placed in layout groups (see
-  /// `crate::layouts::groups`).
-  pub fn has_retained_strip(&self) -> bool {
-    self.0.borrow().retained_strip
+  /// Call sites outside of `crate::layouts` should prefer the behavior
+  /// functions in `crate::layouts` over inspecting this directly.
+  pub fn top_level(&self) -> TopLevel {
+    self.0.borrow().top_level
   }
 
-  /// Sets whether the workspace retains its strip.
-  pub fn set_retained_strip(&self, retained_strip: bool) {
-    self.0.borrow_mut().retained_strip = retained_strip;
+  /// Keeps arranging the top-level children as a scrolling strip after a
+  /// switch away from the scrolling layout (see [`TopLevel`]).
+  ///
+  /// Has no effect while the workspace uses the scrolling layout, which
+  /// arranges its children as a strip by itself.
+  pub fn retain_strip(&self) {
+    let mut inner = self.0.borrow_mut();
+
+    if inner.config.layout != WorkspaceLayout::Scrolling {
+      inner.top_level = TopLevel::RetainedStrip;
+    }
+  }
+
+  /// Ends the retained strip, so that the workspace's layout arranges the
+  /// top-level children again.
+  pub fn release_strip(&self) {
+    self.0.borrow_mut().top_level = TopLevel::Native;
+  }
+
+  /// Restores a top level that [`Workspace::top_level`] returned earlier.
+  ///
+  /// Used to roll back a failed layout switch. The invariant between the
+  /// layout and the top level holds afterwards.
+  pub fn restore_top_level(&self, top_level: TopLevel) {
+    match top_level {
+      TopLevel::Native => self.release_strip(),
+      TopLevel::RetainedStrip => self.retain_strip(),
+    }
   }
 
   /// Underlying config for the workspace.
@@ -80,8 +129,17 @@ impl Workspace {
   }
 
   /// Update the underlying config for the workspace.
+  ///
+  /// Switching to the scrolling layout ends a retained strip, since the
+  /// scrolling layout's strip is the arrangement itself.
   pub fn set_config(&self, config: WorkspaceConfig) {
-    self.0.borrow_mut().config = config;
+    let mut inner = self.0.borrow_mut();
+
+    if config.layout == WorkspaceLayout::Scrolling {
+      inner.top_level = TopLevel::Native;
+    }
+
+    inner.config = config;
   }
 
   /// Whether the workspace is currently displayed by the parent monitor.
@@ -252,5 +310,60 @@ impl std::fmt::Display for Workspace {
       self.config().name,
       self.tiling_direction(),
     )
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use wm_common::WorkspaceLayout;
+
+  use super::*;
+
+  #[test]
+  fn retains_strip_only_outside_the_scrolling_layout() {
+    let workspace = Workspace::mock().layout(WorkspaceLayout::Bsp).call();
+    assert_eq!(workspace.top_level(), TopLevel::Native);
+
+    workspace.retain_strip();
+    assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
+
+    workspace.release_strip();
+    assert_eq!(workspace.top_level(), TopLevel::Native);
+
+    // The scrolling layout is a strip by itself, so there is nothing to
+    // retain.
+    let workspace =
+      Workspace::mock().layout(WorkspaceLayout::Scrolling).call();
+
+    workspace.retain_strip();
+    assert_eq!(workspace.top_level(), TopLevel::Native);
+  }
+
+  #[test]
+  fn switching_to_scrolling_ends_the_retained_strip() {
+    let workspace = Workspace::mock().layout(WorkspaceLayout::Bsp).call();
+    workspace.retain_strip();
+
+    // Other config changes keep the strip.
+    let mut config = workspace.config();
+    config.display_name = Some("renamed".to_string());
+    workspace.set_config(config.clone());
+    assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
+
+    config.layout = WorkspaceLayout::Scrolling;
+    workspace.set_config(config);
+    assert_eq!(workspace.top_level(), TopLevel::Native);
+  }
+
+  #[test]
+  fn restores_the_previous_top_level() {
+    let workspace = Workspace::mock().layout(WorkspaceLayout::Bsp).call();
+    workspace.retain_strip();
+
+    let prev_top_level = workspace.top_level();
+    workspace.release_strip();
+    workspace.restore_top_level(prev_top_level);
+
+    assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
   }
 }

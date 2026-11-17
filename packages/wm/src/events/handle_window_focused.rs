@@ -1,5 +1,5 @@
 use anyhow::Context;
-use tracing::info;
+use tracing::{info, warn};
 use wm_common::{DisplayState, WindowRuleEvent, WmEvent};
 use wm_platform::NativeWindow;
 
@@ -87,13 +87,22 @@ pub fn handle_window_focused(
 
     // Scroll the window into view (e.g. a window of a scrolling workspace
     // that's parked off-screen and was picked via Alt+Tab).
-    if layouts::scrolling::ensure_descendant_visible(
+    //
+    // A failure to scroll must not skip the window rules below, so it is
+    // logged instead of aborting the handler.
+    match layouts::scrolling::ensure_descendant_visible(
       &workspace,
       &window.clone().into(),
-    )? {
-      state
-        .pending_sync
-        .queue_container_to_redraw(workspace.clone());
+    ) {
+      Ok(true) => {
+        state
+          .pending_sync
+          .queue_container_to_redraw(workspace.clone());
+      }
+      Ok(false) => {}
+      Err(err) => {
+        warn!("Failed to scroll focused window into view: {err:#}");
+      }
     }
 
     // Run window rules for focus events.

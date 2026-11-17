@@ -1,22 +1,22 @@
 use anyhow::Context;
-use tracing::info;
+use tracing::{info, warn};
 use wm_common::{try_warn, WindowRuleEvent, WindowState, WmEvent};
 use wm_platform::{NativeWindow, RectDelta};
 
 use crate::{
   animation::is_cloaked_by_external_animation,
   commands::{
-    container::{attach_container, set_focused_descendant},
+    container::{
+      attach_new_window, detach_container, set_focused_descendant,
+    },
     window::run_window_rules,
   },
-  layouts,
+  layouts::{self, InsertionPlan},
   models::{
     Container, Monitor, NativeWindowProperties, NonTilingWindow,
     TilingWindow, WindowContainer,
   },
-  traits::{
-    CommonGetters, PositionGetters, TilingSizeGetters, WindowGetters,
-  },
+  traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
 };
@@ -184,14 +184,16 @@ fn create_window(
     window_state_to_create(&native_properties, &nearest_monitor, config)?;
 
   // Attach the new window as the first child of the target parent (if
-  // provided), otherwise, add as a sibling of the focused container.
-  let (target_parent, target_index) = match target_parent {
-    Some(parent) => (parent, 0),
+  // provided), otherwise, add as a sibling of the focused container. This
+  // only plans the insertion: the container tree isn't changed until the
+  // window is attached below, so that a failure in between leaves nothing
+  // behind (e.g. an empty layout group).
+  let insertion_plan = match target_parent {
+    Some(parent) => InsertionPlan::Child { parent, index: 0 },
     None => layouts::insertion_target(&window_state, state)?,
   };
 
-  let target_workspace =
-    target_parent.workspace().context("No target workspace.")?;
+  let target_workspace = insertion_plan.workspace()?;
 
   let prefers_centered = config
     .value
@@ -256,35 +258,36 @@ fn create_window(
     .into(),
   };
 
-  attach_container(
-    &window_container.clone().into(),
-    &target_parent,
-    Some(target_index),
-  )?;
+  // Carrying out the plan creates the structure it needs (e.g. a layout
+  // group), which is removed again if attaching the window fails. The
+  // target parent's layout sizes the window (e.g. strip items of a
+  // scrolling workspace get a fraction of the viewport per the
+  // workspace's scroll config).
+  insertion_plan.insert_with(|target_parent, target_index| {
+    let container: Container = window_container.clone().into();
 
-  // Some layouts size their direct children themselves (e.g. strip items
-  // of a scrolling workspace are sized as a fraction of the viewport, per
-  // the workspace's scroll config), rather than sharing the workspace
-  // with their siblings.
-  if window_container.state() == WindowState::Tiling {
-    if let (
-      Container::Workspace(workspace),
-      WindowContainer::TilingWindow(tiling_window),
-    ) = (&target_parent, &window_container)
-    {
-      if let Some(target_size) = layouts::default_child_size(workspace) {
-        tiling_window.set_tiling_size(target_size);
+    attach_new_window(&container, target_parent, Some(target_index))?;
+
+    // The OS might spawn the window on a different monitor to the target
+    // parent, so adjustments might need to be made because of DPI.
+    match nearest_monitor.has_dpi_difference(&container) {
+      Ok(has_dpi_difference) => {
+        if has_dpi_difference {
+          window_container.set_has_pending_dpi_adjustment(true);
+        }
+
+        Ok(())
+      }
+      Err(err) => {
+        // Don't leave a window behind that failed to be managed.
+        if let Err(detach_err) = detach_container(container) {
+          warn!("Failed to detach window: {detach_err:#}");
+        }
+
+        Err(err)
       }
     }
-  }
-
-  // The OS might spawn the window on a different monitor to the target
-  // parent, so adjustments might need to be made because of DPI.
-  if nearest_monitor
-    .has_dpi_difference(&window_container.clone().into())?
-  {
-    window_container.set_has_pending_dpi_adjustment(true);
-  }
+  })?;
 
   Ok(window_container)
 }
@@ -346,7 +349,9 @@ mod tests {
 
   use super::*;
   use crate::{
+    commands::container::attach_container,
     models::{TilingWindow, Workspace},
+    traits::TilingSizeGetters,
     wm_state::WmState,
   };
 
@@ -401,7 +406,9 @@ mod tests {
       mock_scrolling_state(ScrollInsertPosition::AfterFocused, 0);
 
     let (parent, index) =
-      layouts::insertion_target(&WindowState::Tiling, &state).unwrap();
+      layouts::insertion_target(&WindowState::Tiling, &state)
+        .unwrap()
+        .materialized();
 
     // The window is inserted directly after the strip item containing the
     // focused window.
@@ -415,7 +422,9 @@ mod tests {
       mock_scrolling_state(ScrollInsertPosition::BeforeFocused, 1);
 
     let (parent, index) =
-      layouts::insertion_target(&WindowState::Tiling, &state).unwrap();
+      layouts::insertion_target(&WindowState::Tiling, &state)
+        .unwrap()
+        .materialized();
 
     // The window is inserted directly before the strip item containing
     // the focused window.
@@ -429,7 +438,9 @@ mod tests {
       mock_scrolling_state(ScrollInsertPosition::Start, 1);
 
     let (parent, index) =
-      layouts::insertion_target(&WindowState::Tiling, &state).unwrap();
+      layouts::insertion_target(&WindowState::Tiling, &state)
+        .unwrap()
+        .materialized();
 
     // The window becomes the first strip item, regardless of focus.
     assert_eq!(parent.id(), workspace.id());
@@ -442,7 +453,9 @@ mod tests {
       mock_scrolling_state(ScrollInsertPosition::End, 1);
 
     let (parent, index) =
-      layouts::insertion_target(&WindowState::Tiling, &state).unwrap();
+      layouts::insertion_target(&WindowState::Tiling, &state)
+        .unwrap()
+        .materialized();
 
     assert_eq!(parent.id(), workspace.id());
     assert_eq!(index, workspace.child_count());

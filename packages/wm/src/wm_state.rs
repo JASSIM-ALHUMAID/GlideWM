@@ -70,7 +70,7 @@ pub struct WmState {
   /// when the workspace is activated again (e.g. after being destroyed
   /// while empty), the override replaces its config from the user's
   /// config file. Config reload clears all overrides.
-  pub workspace_config_overrides: HashMap<String, WorkspaceConfig>,
+  workspace_config_overrides: HashMap<String, WorkspaceConfig>,
 
   /// Windows that the WM should ignore. Windows can be added via the
   /// `ignore` command.
@@ -140,6 +140,23 @@ impl WmState {
   /// applied to a different workspace that uses the freed-up name.
   pub fn remove_workspace_config_override(&mut self, name: &str) {
     self.workspace_config_overrides.remove(name);
+  }
+
+  /// Gets the runtime override for the workspace with the given name, if
+  /// any.
+  pub fn workspace_config_override(
+    &self,
+    name: &str,
+  ) -> Option<&WorkspaceConfig> {
+    self.workspace_config_overrides.get(name)
+  }
+
+  /// Removes all runtime workspace config overrides.
+  ///
+  /// Used on config reload, which re-syncs workspace configs from the
+  /// user's config file.
+  pub fn clear_workspace_config_overrides(&mut self) {
+    self.workspace_config_overrides.clear();
   }
 
   /// Populates the initial WM state by creating containers for all
@@ -750,5 +767,42 @@ impl Drop for WmState {
           .set_transparency(&OpacityValue::from_alpha(u8::MAX));
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn records_and_looks_up_workspace_config_overrides() {
+    let mut state = WmState::mock();
+    assert!(state.workspace_config_override("1").is_none());
+
+    let config = crate::models::Workspace::mock().call().config();
+    state.set_workspace_config_override(config);
+
+    assert!(state.workspace_config_override("1").is_some());
+    assert!(state.workspace_config_override("2").is_none());
+  }
+
+  #[test]
+  fn removes_and_clears_workspace_config_overrides() {
+    let mut state = WmState::mock();
+
+    for name in ["1", "2"] {
+      let workspace = crate::models::Workspace::mock()
+        .name(name.to_string())
+        .call();
+
+      state.set_workspace_config_override(workspace.config());
+    }
+
+    state.remove_workspace_config_override("1");
+    assert!(state.workspace_config_override("1").is_none());
+    assert!(state.workspace_config_override("2").is_some());
+
+    state.clear_workspace_config_overrides();
+    assert!(state.workspace_config_override("2").is_none());
   }
 }

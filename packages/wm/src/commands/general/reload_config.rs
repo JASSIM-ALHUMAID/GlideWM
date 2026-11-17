@@ -9,7 +9,7 @@ use wm_platform::NativeWindowWindowsExt;
 use crate::{
   animation::Animations,
   commands::{window::run_window_rules, workspace::sort_workspaces},
-  layouts,
+  layouts::{self, ScrollAxisPolicy},
   traits::{CommonGetters, TilingSizeGetters, WindowGetters},
   user_config::UserConfig,
   wm::WindowManager,
@@ -39,7 +39,7 @@ pub fn reload_config(
 
   // Runtime workspace config overrides are re-synced from the config
   // file on reload.
-  state.workspace_config_overrides.clear();
+  state.clear_workspace_config_overrides();
 
   update_workspace_configs(state, config)?;
 
@@ -105,7 +105,8 @@ pub fn reload_config(
 /// Layout-specific state updates after a config change (e.g. applying
 /// the scroll axis as the workspace's tiling direction, and normalizing
 /// a workspace's state when the config switches it to the scrolling
-/// layout) are applied via [`layouts::on_workspace_config_reloaded`].
+/// layout) are applied via [`layouts::apply_workspace_config`], which
+/// leaves a workspace with its previous config when the update fails.
 fn update_workspace_configs(
   state: &mut WmState,
   config: &UserConfig,
@@ -137,15 +138,11 @@ fn update_workspace_configs(
       }
       Some(workspace_config) => {
         if *workspace_config != workspace.config() {
-          let prev_config = workspace.config();
-
-          workspace.set_config(workspace_config.clone());
-
-          layouts::on_workspace_config_reloaded(
+          layouts::apply_workspace_config(
             workspace,
-            &prev_config,
             workspace_config,
             workspace_config.layout_switch,
+            ScrollAxisPolicy::FromConfig,
             state,
           )?;
 
@@ -230,7 +227,7 @@ mod tests {
   use super::*;
   use crate::{
     commands::container::{attach_container, set_focused_descendant},
-    models::{Monitor, TilingWindow, Workspace},
+    models::{Monitor, TilingWindow, TopLevel, Workspace},
     test_utils::mock_user_config,
     traits::{PositionGetters, TilingDirectionGetters, TilingSizeGetters},
   };
@@ -424,7 +421,7 @@ mod tests {
 
     // `keep` is the default behavior: the existing windows keep their
     // viewport fractions, and the workspace retains its strip.
-    assert!(workspace.has_retained_strip());
+    assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
 
     for window in [&first, &second] {
       assert!((window.tiling_size() - 0.7).abs() < f32::EPSILON);

@@ -6,7 +6,7 @@
 //! therefore can't leave the existing windows alone and also arrange new
 //! windows by the new layout, unless the two live in different places of
 //! the tree. With `keep`, the workspace instead retains its strip (see
-//! [`Workspace::has_retained_strip`]): the existing strip items keep
+//! [`TopLevel::RetainedStrip`]): the existing strip items keep
 //! their sizes and positions, and windows opened afterwards are put into
 //! a *layout group*, a split container that is a direct child of the
 //! workspace, takes a full viewport (strip item size `1.0`), and arranges
@@ -20,16 +20,15 @@
 use anyhow::Context;
 use wm_common::{BspAutomaticScheme, WindowState, WorkspaceLayout};
 
-use super::bsp;
+use super::{bsp, InsertionPlan};
 use crate::{
   commands::container::{
-    attach_container, flatten_split_container, move_container_within_tree,
+    flatten_split_container, move_container_within_tree,
   },
-  models::{Container, SplitContainer, WindowContainer, Workspace},
-  traits::{
-    CommonGetters, PositionGetters, TilingDirectionGetters,
-    TilingSizeGetters,
+  models::{
+    Container, SplitContainer, TopLevel, WindowContainer, Workspace,
   },
+  traits::{CommonGetters, PositionGetters, TilingDirectionGetters},
   wm_state::WmState,
 };
 
@@ -50,7 +49,7 @@ pub(super) fn layout_of_split(split: &SplitContainer) -> WorkspaceLayout {
 
   match split.workspace() {
     Some(workspace)
-      if !workspace.has_retained_strip()
+      if workspace.top_level() == TopLevel::Native
         && workspace.layout() == WorkspaceLayout::Bsp =>
     {
       WorkspaceLayout::Bsp
@@ -76,26 +75,28 @@ pub(super) fn dissolve_all(workspace: &Workspace) -> anyhow::Result<()> {
     flatten_split_container(group)?;
   }
 
-  workspace.set_retained_strip(false);
+  workspace.release_strip();
 
   Ok(())
 }
 
-/// Gets where to insert a new window in a workspace with a retained
-/// strip, when the workspace's layout is not the scrolling layout.
+/// Plans where to insert a new window in a workspace with a retained
+/// strip.
 ///
 /// Tiling windows are inserted into a layout group that is arranged by
 /// the workspace's layout, and non-tiling windows are appended to the
-/// workspace.
-///
-/// Returns tuple of (parent container, insertion index).
+/// workspace. A group that doesn't exist yet is part of the plan, and only
+/// created when the plan is carried out (see [`InsertionPlan`]).
 pub(super) fn insertion_target(
   window_state: &WindowState,
   focused_container: &Container,
   workspace: &Workspace,
-) -> anyhow::Result<(Container, usize)> {
+) -> anyhow::Result<InsertionPlan> {
   if *window_state != WindowState::Tiling {
-    return Ok((workspace.clone().into(), workspace.child_count()));
+    return Ok(InsertionPlan::Child {
+      parent: workspace.clone().into(),
+      index: workspace.child_count(),
+    });
   }
 
   // Insert next to the focused window, or the most recently focused
@@ -107,7 +108,7 @@ pub(super) fn insertion_target(
       .find(Container::is_tiling_window),
   };
 
-  target_in_group(sibling, workspace)
+  plan_in_group(sibling, workspace)
 }
 
 /// Inserts a window into a workspace with a retained strip as part of
@@ -122,29 +123,49 @@ pub(super) fn insert_window_into_workspace(
   insertion_sibling: Option<WindowContainer>,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
-  let (parent, index) = if window.is_tiling_window() {
-    target_in_group(
+  let plan = if window.is_tiling_window() {
+    plan_in_group(
       insertion_sibling.map(Container::from),
       target_workspace,
     )?
   } else {
-    (
-      target_workspace.clone().into(),
-      target_workspace.child_count(),
-    )
+    InsertionPlan::Child {
+      parent: target_workspace.clone().into(),
+      index: target_workspace.child_count(),
+    }
   };
 
-  move_container_within_tree(&window.clone().into(), &parent, index, state)
+  plan.insert_with(|parent, index| {
+    move_container_within_tree(
+      &window.clone().into(),
+      parent,
+      index,
+      state,
+    )
+  })
 }
 
-/// Finds (or creates) the layout group that a new window belongs in, and
-/// returns where to insert the window in it.
-fn target_in_group(
+/// Plans inserting a window into the layout group that it belongs in.
+///
+/// The group is the one of `sibling`, otherwise the last strip item when
+/// it is such a group, otherwise a new group appended to the end of the
+/// strip.
+fn plan_in_group(
   sibling: Option<Container>,
   workspace: &Workspace,
-) -> anyhow::Result<(Container, usize)> {
+) -> anyhow::Result<InsertionPlan> {
   let layout = workspace.layout();
-  let group = group_for_insertion(sibling.as_ref(), workspace, &layout)?;
+
+  let Some(group) = existing_group(sibling.as_ref(), workspace, &layout)
+  else {
+    // A group fills a whole viewport, and splits it along its longest
+    // side like a freshly activated workspace.
+    return Ok(InsertionPlan::NewGroup {
+      workspace: workspace.clone(),
+      layout,
+      direction: bsp::longest_side_direction(&workspace.to_rect()?),
+    });
+  };
 
   // Only a window inside the group can be inserted next to.
   let sibling = sibling
@@ -161,8 +182,11 @@ fn target_in_group(
     });
 
   let Some(sibling) = sibling else {
-    // A new (empty) group.
-    return Ok((group.clone().into(), group.child_count()));
+    // An empty group.
+    return Ok(InsertionPlan::Child {
+      index: group.child_count(),
+      parent: group.into(),
+    });
   };
 
   match layout {
@@ -184,30 +208,30 @@ fn target_in_group(
           BspAutomaticScheme::Alternate => group.tiling_direction(),
         };
 
-        group.set_tiling_direction(direction);
-
-        return Ok((group.into(), 1));
+        return Ok(InsertionPlan::ReorientSplit {
+          split: group,
+          direction,
+          index: 1,
+        });
       }
 
-      let split = bsp::split_for_insertion(&sibling, workspace)?;
-      let target_index = split.child_count();
-
-      Ok((split.into(), target_index))
+      bsp::split_plan(&sibling, workspace)
     }
-    _ => {
-      Ok((sibling.parent().context("No parent.")?, sibling.index() + 1))
-    }
+    _ => Ok(InsertionPlan::Child {
+      parent: sibling.parent().context("No parent.")?,
+      index: sibling.index() + 1,
+    }),
   }
 }
 
-/// Gets the layout group (arranged by `layout`) to insert a window into:
-/// the group of `sibling`, otherwise the last strip item when it is such
-/// a group, otherwise a new group appended to the end of the strip.
-fn group_for_insertion(
+/// Gets the existing layout group (arranged by `layout`) to insert a
+/// window into: the group of `sibling`, otherwise the last strip item when
+/// it is such a group.
+fn existing_group(
   sibling: Option<&Container>,
   workspace: &Workspace,
   layout: &WorkspaceLayout,
-) -> anyhow::Result<SplitContainer> {
+) -> Option<SplitContainer> {
   let is_matching_group =
     |split: &SplitContainer| split.layout_group().as_ref() == Some(layout);
 
@@ -218,35 +242,13 @@ fn group_for_insertion(
       .find(is_matching_group)
   });
 
-  if let Some(group) = sibling_group {
-    return Ok(group);
-  }
-
-  let tail_group = workspace
-    .tiling_children()
-    .last()
-    .and_then(|child| child.as_split().cloned())
-    .filter(is_matching_group);
-
-  if let Some(group) = tail_group {
-    return Ok(group);
-  }
-
-  // A group fills a whole viewport, and splits it along its longest side
-  // like a freshly activated workspace.
-  let direction = bsp::longest_side_direction(&workspace.to_rect()?);
-  let group = SplitContainer::new(direction, workspace.gaps_config());
-  group.set_layout_group(Some(layout.clone()));
-
-  attach_container(
-    &group.clone().into(),
-    &workspace.clone().into(),
-    None,
-  )?;
-  group.set_tiling_size(1.0);
-  workspace.set_retained_strip(true);
-
-  Ok(group)
+  sibling_group.or_else(|| {
+    workspace
+      .tiling_children()
+      .last()
+      .and_then(|child| child.as_split().cloned())
+      .filter(is_matching_group)
+  })
 }
 
 #[cfg(test)]
@@ -263,8 +265,9 @@ mod tests {
       },
       workspace::set_workspace_layout,
     },
-    models::TilingWindow,
+    models::{SplitContainer, TilingWindow},
     test_utils::mock_scrolling_workspace,
+    traits::TilingSizeGetters,
   };
 
   /// A displayed vertical scrolling workspace with three strip items,
@@ -291,11 +294,11 @@ mod tests {
 
   fn switch(
     workspace: &Workspace,
-    layout: WorkspaceLayout,
+    layout: &WorkspaceLayout,
     behavior: LayoutSwitchBehavior,
     state: &mut WmState,
   ) {
-    set_workspace_layout(workspace, &layout, behavior, state).unwrap();
+    set_workspace_layout(workspace, layout, behavior, state).unwrap();
   }
 
   /// Inserts a new tiling window the way `manage_window` does.
@@ -308,7 +311,8 @@ mod tests {
       &focused.clone().into(),
       workspace,
     )
-    .unwrap();
+    .unwrap()
+    .materialized();
 
     let window = TilingWindow::mock().call();
     attach_container(&window.clone().into(), &parent, Some(index))
@@ -323,9 +327,9 @@ mod tests {
       let (workspace, windows, mut state) = mock_strip();
       let rects = windows.iter().map(rect_of).collect::<Vec<_>>();
 
-      switch(&workspace, layout, LayoutSwitchBehavior::Keep, &mut state);
+      switch(&workspace, &layout, LayoutSwitchBehavior::Keep, &mut state);
 
-      assert!(workspace.has_retained_strip());
+      assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
       assert_eq!(workspace.child_count(), 3);
       assert_eq!(workspace.scroll_offset(), 120);
       assert_eq!(workspace.tiling_direction(), TilingDirection::Vertical);
@@ -343,7 +347,7 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Bsp,
+      &WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -380,7 +384,7 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Tiling,
+      &WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -392,7 +396,11 @@ mod tests {
     let group = first.parent().unwrap().as_split().cloned().unwrap();
     assert_eq!(group.layout_group(), Some(WorkspaceLayout::Tiling));
 
-    let ids = group.children().iter().map(|c| c.id()).collect::<Vec<_>>();
+    let ids = group
+      .children()
+      .iter()
+      .map(CommonGetters::id)
+      .collect::<Vec<_>>();
     assert_eq!(ids, vec![first.id(), third.id(), second.id()]);
   }
 
@@ -402,7 +410,7 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Bsp,
+      &WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -410,7 +418,7 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Tiling,
+      &WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -426,7 +434,7 @@ mod tests {
     // Going back to a layout reuses the group only if it is the last one.
     switch(
       &workspace,
-      WorkspaceLayout::Bsp,
+      &WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -443,7 +451,7 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Bsp,
+      &WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -451,7 +459,7 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Scrolling,
+      &WorkspaceLayout::Scrolling,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -467,7 +475,8 @@ mod tests {
       &grouped.clone().into(),
       &workspace,
     )
-    .unwrap();
+    .unwrap()
+    .materialized();
 
     assert_eq!(parent.id(), workspace.id());
   }
@@ -478,7 +487,7 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Bsp,
+      &WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -487,12 +496,12 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Tiling,
+      &WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Reflow,
       &mut state,
     );
 
-    assert!(!workspace.has_retained_strip());
+    assert_eq!(workspace.top_level(), TopLevel::Native);
     assert!(workspace
       .children()
       .iter()
@@ -508,7 +517,7 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Bsp,
+      &WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -517,7 +526,7 @@ mod tests {
     detach_container(grouped.clone().into()).unwrap();
 
     assert_eq!(workspace.child_count(), 3);
-    assert!(workspace.has_retained_strip());
+    assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
 
     // Closing an old window leaves the sizes of the others alone.
     detach_container(windows[0].clone().into()).unwrap();
@@ -526,7 +535,7 @@ mod tests {
     // Once nothing is left, there's no strip to retain.
     detach_container(windows[1].clone().into()).unwrap();
     detach_container(windows[2].clone().into()).unwrap();
-    assert!(!workspace.has_retained_strip());
+    assert_eq!(workspace.top_level(), TopLevel::Native);
   }
 
   #[test]
@@ -535,7 +544,7 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Tiling,
+      &WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -563,11 +572,103 @@ mod tests {
 
     switch(
       &workspace,
-      WorkspaceLayout::Bsp,
+      &WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
 
-    assert!(!workspace.has_retained_strip());
+    assert_eq!(workspace.top_level(), TopLevel::Native);
+  }
+
+  #[test]
+  fn planning_an_insertion_does_not_create_a_group() {
+    let (workspace, windows, mut state) = mock_strip();
+
+    switch(
+      &workspace,
+      &WorkspaceLayout::Bsp,
+      LayoutSwitchBehavior::Keep,
+      &mut state,
+    );
+
+    let plan = crate::layouts::insertion_target_for(
+      &WindowState::Tiling,
+      &windows[2].clone().into(),
+      &workspace,
+    )
+    .unwrap();
+
+    // The group is part of the plan, but isn't created by asking for it.
+    assert!(matches!(plan, InsertionPlan::NewGroup { .. }));
+    assert_eq!(workspace.child_count(), 3);
+    assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
+  }
+
+  #[test]
+  fn failed_insertion_leaves_no_group_behind() {
+    let (workspace, windows, mut state) = mock_strip();
+
+    switch(
+      &workspace,
+      &WorkspaceLayout::Bsp,
+      LayoutSwitchBehavior::Keep,
+      &mut state,
+    );
+
+    let plan = crate::layouts::insertion_target_for(
+      &WindowState::Tiling,
+      &windows[2].clone().into(),
+      &workspace,
+    )
+    .unwrap();
+
+    // The group exists while the window is being inserted.
+    let result = plan.insert_with(|parent, _index| {
+      assert_eq!(workspace.child_count(), 4);
+      assert!(parent
+        .as_split()
+        .is_some_and(SplitContainer::is_layout_group));
+
+      anyhow::bail!("Failed to attach the window.")
+    });
+
+    // A failure removes it again.
+    assert!(result.is_err());
+    assert_eq!(workspace.child_count(), 3);
+    assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
+    assert!((windows[2].tiling_size() - 0.9).abs() < f32::EPSILON);
+  }
+
+  #[test]
+  fn carrying_out_the_plan_creates_a_full_viewport_group() {
+    let (workspace, windows, mut state) = mock_strip();
+
+    switch(
+      &workspace,
+      &WorkspaceLayout::Tiling,
+      LayoutSwitchBehavior::Keep,
+      &mut state,
+    );
+
+    let plan = crate::layouts::insertion_target_for(
+      &WindowState::Tiling,
+      &windows[0].clone().into(),
+      &workspace,
+    )
+    .unwrap();
+
+    let window = TilingWindow::mock().call();
+
+    plan
+      .insert_with(|parent, index| {
+        attach_container(&window.clone().into(), parent, Some(index))
+      })
+      .unwrap();
+
+    let group = window.parent().unwrap().as_split().cloned().unwrap();
+
+    assert_eq!(group.layout_group(), Some(WorkspaceLayout::Tiling));
+    assert_eq!(group.index(), 3);
+    assert!((group.tiling_size() - 1.0).abs() < f32::EPSILON);
   }
 }

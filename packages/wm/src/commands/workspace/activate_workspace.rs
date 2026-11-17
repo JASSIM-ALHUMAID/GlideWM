@@ -113,8 +113,7 @@ fn workspace_config(
 
   Ok(
     state
-      .workspace_config_overrides
-      .get(&found_config.name)
+      .workspace_config_override(&found_config.name)
       .cloned()
       .unwrap_or_else(|| found_config.clone()),
   )
