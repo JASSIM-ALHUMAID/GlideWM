@@ -186,6 +186,12 @@ async fn start_wm(
   cleanup_interval
     .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+  // Create an interval for giving up on animations that got stuck.
+  let mut animation_deadline_interval =
+    tokio::time::interval(Duration::from_millis(500));
+  animation_deadline_interval
+    .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
   loop {
     let res = tokio::select! {
       _ = signal::ctrl_c() => {
@@ -220,6 +226,9 @@ async fn start_wm(
         tracing::debug!("Received animation update: {:?}", update);
         wm.process_animation_update(update, &mut config)
       }
+      _ = animation_deadline_interval.tick() => {
+        wm.process_animation_deadlines(&mut config)
+      },
       _ = cleanup_interval.tick() => {
         if wm.state.is_paused {
           Ok(())

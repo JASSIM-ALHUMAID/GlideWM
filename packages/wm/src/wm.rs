@@ -23,8 +23,8 @@ use crate::{
     },
     general::{
       apply_window_frame, cycle_focus, disable_binding_mode,
-      enable_binding_mode, platform_sync, reload_config, shell_exec,
-      toggle_pause,
+      enable_binding_mode, platform_sync, queue_abandoned_redraws,
+      reload_config, shell_exec, toggle_pause,
     },
     monitor::focus_monitor,
     window::{
@@ -118,6 +118,29 @@ impl WindowManager {
         state.pending_sync.queue_container_to_redraw(window);
       }
     }
+
+    // Animations are given up on if their worker is found to be dead.
+    queue_abandoned_redraws(state);
+
+    if state.pending_sync.has_changes() {
+      platform_sync(state, config)?;
+    }
+
+    Ok(())
+  }
+
+  /// Gives up on animations that the worker didn't report progress on in
+  /// time, and redraws their windows to apply their final state.
+  ///
+  /// Must be called regularly, as a safety net for a stuck worker.
+  pub fn process_animation_deadlines(
+    &mut self,
+    config: &mut UserConfig,
+  ) -> anyhow::Result<()> {
+    let state = &mut self.state;
+
+    state.animations.expire_stalled();
+    queue_abandoned_redraws(state);
 
     if state.pending_sync.has_changes() {
       platform_sync(state, config)?;

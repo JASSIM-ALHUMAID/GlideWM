@@ -17,6 +17,25 @@
 //! Animations require the `cloak` hide method: windows hidden by other
 //! methods aren't drawn by the compositor, so they have no thumbnail to
 //! animate.
+//!
+//! # Failure handling
+//!
+//! The worker is a separate thread, and windows are hidden while it
+//! animates them, so the main thread never relies on it alone:
+//!
+//! - If a command can't be delivered (the worker died), the worker is
+//!   disabled, and every animation in flight is abandoned: the windows it
+//!   hid are shown again and queued for a redraw (see
+//!   `Animations::take_abandoned`).
+//! - Every animation has a deadline by which the worker must have
+//!   reported progress. Animations that miss it are abandoned the same
+//!   way (see `Animations::expire_stalled`).
+//!
+//! # Limitations
+//!
+//! Thumbnails are drawn on a topmost overlay, so animated windows are
+//! drawn above other topmost windows that were raised before the overlay
+//! (e.g. the taskbar) while they animate.
 
 mod bezier;
 mod geometry;
@@ -24,9 +43,13 @@ mod planner;
 mod timeline;
 mod worker;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+  collections::{HashMap, HashSet},
+  sync::mpsc::Sender,
+  time::{Duration, Instant},
+};
 
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use uuid::Uuid;
 use wm_common::{
   DisplayState, HideMethod, WindowOpenAnimationStyle, WindowState,
@@ -186,6 +209,14 @@ enum SlotPhase {
   Revealing,
 }
 
+/// Time that the worker is given on top of the expected duration of an
+/// animation phase to report progress, before the main thread gives up on
+/// the animation.
+///
+/// Exceeds the sum of the worker's own timeouts, which it reports as
+/// aborted animations first.
+const STALL_GRACE: Duration = Duration::from_secs(2);
+
 /// An animation in flight, as seen by the main thread.
 #[derive(Debug)]
 struct Slot {
@@ -194,6 +225,10 @@ struct Slot {
   phase: SlotPhase,
   target: Target,
 
+  /// When the animation is given up on if the worker hasn't reported
+  /// progress by then (see `Slot::deadline_for`).
+  deadline: Instant,
+
   /// Position to apply once the thumbnail covers the window.
   deferred_position: Option<DeferredPosition>,
 
@@ -201,6 +236,33 @@ struct Slot {
   /// the animation ends out of view (e.g. a window that's parked
   /// off-screen when it's scrolled out of view).
   reveal_on_removal: bool,
+}
+
+impl Slot {
+  /// When an animation that enters `phase` at `now` is given up on.
+  ///
+  /// A running animation is expected to take as long as its tween, and
+  /// other phases only wait for a single step of the worker.
+  fn deadline_for(
+    phase: SlotPhase,
+    target: &Target,
+    now: Instant,
+  ) -> Instant {
+    match phase {
+      SlotPhase::Running => now + target.timing.duration + STALL_GRACE,
+      SlotPhase::Covering | SlotPhase::Revealing => now + STALL_GRACE,
+    }
+  }
+
+  /// Whether the window is hidden by the animation and must be shown
+  /// again if the animation is abandoned.
+  ///
+  /// Windows that are hidden for good are left to the redraw, which hides
+  /// them again.
+  fn must_uncloak_when_abandoned(&self) -> bool {
+    self.phase != SlotPhase::Covering
+      && (self.target.end_visible || self.reveal_on_removal)
+  }
 }
 
 /// Animation state managed on the main thread.
@@ -242,11 +304,19 @@ pub struct Animations {
   next_sequence: u64,
 
   /// Command sender for the animation worker. `None` if animations aren't
-  /// supported on this platform or the worker failed to start.
-  worker_tx: Option<UnboundedSender<WorkerCommand>>,
+  /// supported on this platform, the worker failed to start, or it died.
+  worker_tx: Option<Sender<WorkerCommand>>,
+
+  /// Windows whose animation was given up on by the engine itself (the
+  /// worker died or stalled), and that must be redrawn to apply their
+  /// final state.
+  abandoned: Vec<Uuid>,
 
   /// Cloaks or uncloaks a window. Replaced in tests.
   cloak: CloakFn,
+
+  /// Current time. Replaced in tests.
+  now: fn() -> Instant,
 }
 
 /// Function that cloaks (`true`) or uncloaks (`false`) a window.
@@ -291,7 +361,9 @@ impl Animations {
       sync_pass: 0,
       next_sequence: 0,
       worker_tx: None,
+      abandoned: Vec::new(),
       cloak: set_cloaked,
+      now: Instant::now,
     }
   }
 
@@ -669,7 +741,7 @@ impl Animations {
 
     tracing::debug!("Animating window: {window}");
 
-    self.send(WorkerCommand::Begin(BeginRequest {
+    let is_delivered = self.send(WorkerCommand::Begin(BeginRequest {
       window_id,
       sequence,
       handle,
@@ -677,6 +749,12 @@ impl Animations {
       start,
       target: plan.target.clone(),
     }));
+
+    // Without a worker, the redraw pass that this is part of applies the
+    // window's final state (including its visibility) without animating.
+    if !is_delivered {
+      return Ownership::None;
+    }
 
     let deferred_position =
       (phase == SlotPhase::Covering).then(|| DeferredPosition {
@@ -686,6 +764,8 @@ impl Animations {
 
     let reveal_on_removal = !plan.target.end_visible && input.is_visible;
 
+    let deadline = Slot::deadline_for(phase, &plan.target, (self.now)());
+
     self.slots.insert(
       window_id,
       Slot {
@@ -693,6 +773,7 @@ impl Animations {
         handle,
         phase,
         target: plan.target,
+        deadline,
         deferred_position,
         reveal_on_removal,
       },
@@ -747,6 +828,8 @@ impl Animations {
 
       let sequence = slot.sequence;
       slot.target = target.clone();
+      slot.deadline =
+        Slot::deadline_for(slot.phase, &slot.target, (self.now)());
 
       self.send(WorkerCommand::Retarget {
         window_id,
@@ -756,6 +839,8 @@ impl Animations {
       });
     }
 
+    // The slot is gone if the worker turned out to be dead. The redraw
+    // pass applies the window's final state then.
     let Some(slot) = self.slots.get_mut(&window_id) else {
       return Ownership::None;
     };
@@ -814,6 +899,8 @@ impl Animations {
         }
 
         slot.phase = SlotPhase::Running;
+        slot.deadline =
+          Slot::deadline_for(slot.phase, &slot.target, (self.now)());
         let position = slot.deferred_position.take();
         let needs_redraw = position.is_none();
 
@@ -829,6 +916,8 @@ impl Animations {
       }
       AnimationUpdate::Finished { sequence, .. } => {
         slot.phase = SlotPhase::Revealing;
+        slot.deadline =
+          Slot::deadline_for(slot.phase, &slot.target, (self.now)());
 
         let cloak_result = (self.cloak)(slot.handle, false);
 
@@ -986,14 +1075,99 @@ impl Animations {
   }
 
   /// Notifies the animation worker that the monitor setup changed.
-  pub fn displays_changed(&self) {
+  pub fn displays_changed(&mut self) {
     self.send(WorkerCommand::DisplaysChanged);
   }
 
-  fn send(&self, command: WorkerCommand) {
-    if let Some(worker_tx) = &self.worker_tx {
-      let _ = worker_tx.send(command);
+  /// Gives up on animations that the worker hasn't reported progress on
+  /// in time (e.g. because it's stuck), so that their windows aren't
+  /// left hidden or unpositioned.
+  ///
+  /// Must be called regularly. The windows to redraw are returned by
+  /// `Animations::take_abandoned`.
+  pub fn expire_stalled(&mut self) {
+    let now = (self.now)();
+
+    let stalled = self
+      .slots
+      .iter()
+      .filter(|(_, slot)| now >= slot.deadline)
+      .map(|(window_id, _)| *window_id)
+      .collect::<Vec<_>>();
+
+    for window_id in stalled {
+      // The slot is gone already if telling the worker to cancel found it
+      // dead and abandoned all slots.
+      let Some(slot) = self.slots.remove(&window_id) else {
+        continue;
+      };
+
+      tracing::warn!(
+        "Animation stalled; applying the window's final state \
+         (id={window_id})."
+      );
+
+      self.send(WorkerCommand::Cancel { window_id });
+      self.abandon(window_id, &slot);
     }
+  }
+
+  /// Takes the windows whose animation the engine gave up on (see
+  /// `Animations::expire_stalled`), which must be redrawn to apply their
+  /// final state. The redraw isn't animated.
+  pub fn take_abandoned(&mut self) -> Vec<Uuid> {
+    std::mem::take(&mut self.abandoned)
+  }
+
+  /// Sends a command to the animation worker.
+  ///
+  /// Returns whether the command was delivered. If the worker is gone,
+  /// animations are disabled and the ones in flight are abandoned, since
+  /// nothing would ever finish them.
+  fn send(&mut self, command: WorkerCommand) -> bool {
+    let Some(worker_tx) = &self.worker_tx else {
+      return false;
+    };
+
+    if worker_tx.send(command).is_ok() {
+      return true;
+    }
+
+    tracing::error!(
+      "Animation worker stopped; animations are disabled until restart."
+    );
+
+    self.worker_tx = None;
+
+    for (window_id, slot) in std::mem::take(&mut self.slots) {
+      self.abandon(window_id, &slot);
+    }
+
+    // Windows that wait for their open animation are cloaked, and would
+    // stay that way.
+    for (window_id, handle) in std::mem::take(&mut self.cloaked_for_open) {
+      if let Err(err) = (self.cloak)(handle, false) {
+        tracing::warn!("Failed to uncloak window: {err}");
+      }
+
+      self.abandoned.push(window_id);
+    }
+
+    false
+  }
+
+  /// Gives up on the animation of a window whose slot was removed: the
+  /// window is shown again if the animation hid it, and queued to be
+  /// redrawn without animating.
+  fn abandon(&mut self, window_id: Uuid, slot: &Slot) {
+    if slot.must_uncloak_when_abandoned() {
+      if let Err(err) = (self.cloak)(slot.handle, false) {
+        tracing::warn!("Failed to uncloak abandoned animation: {err}");
+      }
+    }
+
+    self.suppressed.insert(window_id);
+    self.abandoned.push(window_id);
   }
 }
 
@@ -1124,6 +1298,8 @@ fn set_cloaked(_handle: WindowId, _cloaked: bool) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+  use std::sync::mpsc::Receiver;
+
   use wm_common::{
     BspConfig, LayoutSwitchBehavior, ScrollConfig, WorkspaceConfig,
     WorkspaceLayout,
@@ -1143,8 +1319,8 @@ mod tests {
 
   /// Animations with a worker channel that's read by the test, and a
   /// no-op cloak.
-  fn animations() -> (Animations, UnboundedReceiver<WorkerCommand>) {
-    let (worker_tx, worker_rx) = mpsc::unbounded_channel();
+  fn animations() -> (Animations, Receiver<WorkerCommand>) {
+    let (worker_tx, worker_rx) = std::sync::mpsc::channel();
 
     let mut animations = Animations::disabled();
     animations.worker_tx = Some(worker_tx);
@@ -1252,7 +1428,7 @@ mod tests {
   }
 
   fn commands(
-    worker_rx: &mut UnboundedReceiver<WorkerCommand>,
+    worker_rx: &mut Receiver<WorkerCommand>,
   ) -> Vec<WorkerCommand> {
     std::iter::from_fn(|| worker_rx.try_recv().ok()).collect()
   }
@@ -1260,7 +1436,7 @@ mod tests {
   /// Starts a move animation and returns its sequence number.
   fn start_move(
     animations: &mut Animations,
-    worker_rx: &mut UnboundedReceiver<WorkerCommand>,
+    worker_rx: &mut Receiver<WorkerCommand>,
     window: &WindowContainer,
   ) -> u64 {
     assert_eq!(
@@ -1576,6 +1752,244 @@ mod tests {
       commands(&mut worker_rx).as_slice(),
       [WorkerCommand::Cancel { .. }]
     ));
+  }
+
+  thread_local! {
+    /// Start of the fake clock of `fake_now`.
+    static CLOCK_START: Instant = Instant::now();
+
+    /// Time that has passed on the fake clock.
+    static CLOCK_ELAPSED: std::cell::Cell<Duration> =
+      const { std::cell::Cell::new(Duration::ZERO) };
+  }
+
+  fn fake_now() -> Instant {
+    CLOCK_START.with(|start| *start) + CLOCK_ELAPSED.with(std::cell::Cell::get)
+  }
+
+  fn advance_clock(duration: Duration) {
+    CLOCK_ELAPSED.with(|elapsed| elapsed.set(elapsed.get() + duration));
+  }
+
+  /// Duration of a move animation.
+  fn move_duration() -> Duration {
+    Duration::from_millis(u64::from(
+      config().value.general.animations.window_move.duration_ms,
+    ))
+  }
+
+  /// Takes the cloak calls that were recorded so far.
+  fn take_cloak_calls() -> Vec<bool> {
+    CLOAK_CALLS.with(std::cell::RefCell::take)
+  }
+
+  /// Hides the window of a started move animation, like the worker
+  /// reporting it covered does.
+  fn cover(animations: &mut Animations, window: &WindowContainer, sequence: u64) {
+    animations.apply_update(
+      AnimationUpdate::Covered {
+        window_id: window.id(),
+        sequence,
+      },
+      Some(window),
+    );
+  }
+
+  #[test]
+  fn does_not_animate_window_when_worker_is_dead() {
+    let (mut animations, worker_rx) = animations();
+    let window = window(&mut animations);
+
+    drop(worker_rx);
+
+    // The redraw pass applies the final state itself.
+    assert_eq!(
+      redraw(&mut animations, &window, moved_rect(), &config()),
+      Ownership::None
+    );
+    assert!(!animations.owns_cloak(window.id()));
+    assert!(!animations.is_available(&config()));
+  }
+
+  #[test]
+  fn abandons_covering_animation_when_worker_dies() {
+    let (mut animations, mut worker_rx) = animations();
+    animations.cloak = recording_cloak;
+    take_cloak_calls();
+    let window = window(&mut animations);
+
+    start_move(&mut animations, &mut worker_rx, &window);
+    drop(worker_rx);
+
+    // The next command that can't be delivered reveals the dead worker.
+    animations.displays_changed();
+
+    assert!(!animations.owns_cloak(window.id()));
+    assert_eq!(animations.take_abandoned(), vec![window.id()]);
+    assert_eq!(animations.take_abandoned(), Vec::<Uuid>::new());
+
+    // The window was never hidden, so there's nothing to show again.
+    assert_eq!(take_cloak_calls(), Vec::<bool>::new());
+
+    // The redraw that applies the final state isn't animated.
+    assert_eq!(
+      redraw(&mut animations, &window, moved_rect(), &config()),
+      Ownership::None
+    );
+  }
+
+  #[test]
+  fn shows_hidden_window_again_when_worker_dies() {
+    let (mut animations, mut worker_rx) = animations();
+    animations.cloak = recording_cloak;
+    take_cloak_calls();
+    let window = window(&mut animations);
+
+    let sequence = start_move(&mut animations, &mut worker_rx, &window);
+    cover(&mut animations, &window, sequence);
+    drop(worker_rx);
+
+    animations.displays_changed();
+
+    assert_eq!(animations.take_abandoned(), vec![window.id()]);
+    assert_eq!(take_cloak_calls(), vec![true, false]);
+  }
+
+  #[test]
+  fn leaves_windows_that_end_hidden_to_the_redraw_when_abandoned() {
+    // Still visible underneath the thumbnail.
+    assert!(
+      !abandoned_slot(SlotPhase::Covering, true, false)
+        .must_uncloak_when_abandoned()
+    );
+
+    // Hidden, and shown at the end of the animation.
+    assert!(
+      abandoned_slot(SlotPhase::Running, true, false)
+        .must_uncloak_when_abandoned()
+    );
+    assert!(
+      abandoned_slot(SlotPhase::Running, false, true)
+        .must_uncloak_when_abandoned()
+    );
+
+    // Hidden for good: the redraw hides it again, so it isn't shown in
+    // between.
+    assert!(
+      !abandoned_slot(SlotPhase::Running, false, false)
+        .must_uncloak_when_abandoned()
+    );
+  }
+
+  /// A slot of a window that's hidden by its animation.
+  fn abandoned_slot(
+    phase: SlotPhase,
+    end_visible: bool,
+    reveal_on_removal: bool,
+  ) -> Slot {
+    Slot {
+      sequence: 0,
+      handle: WindowId(1),
+      phase,
+      target: Target {
+        to: Frame::opaque(moved_rect()),
+        clip: None,
+        timing: Timing {
+          duration: Duration::from_millis(100),
+          curve: bezier::CubicBezier::new(0.0, 0.0, 1.0, 1.0),
+        },
+        end_visible,
+      },
+      deadline: Instant::now(),
+      deferred_position: None,
+      reveal_on_removal,
+    }
+  }
+
+  #[test]
+  fn applies_final_state_when_retargeting_with_dead_worker() {
+    let (mut animations, mut worker_rx) = animations();
+    let window = window(&mut animations);
+
+    start_move(&mut animations, &mut worker_rx, &window);
+    drop(worker_rx);
+
+    let retargeted_rect =
+      mock_window_rect().translate_to_coordinates(800, 0);
+
+    assert_eq!(
+      redraw(&mut animations, &window, retargeted_rect, &config()),
+      Ownership::None
+    );
+    assert!(!animations.owns_cloak(window.id()));
+  }
+
+  #[test]
+  fn does_not_expire_animations_before_their_deadline() {
+    let (mut animations, mut worker_rx) = animations();
+    animations.now = fake_now;
+    let window = window(&mut animations);
+
+    start_move(&mut animations, &mut worker_rx, &window);
+
+    advance_clock(Duration::from_millis(1999));
+    animations.expire_stalled();
+
+    assert!(animations.owns_cloak(window.id()));
+    assert_eq!(animations.take_abandoned(), Vec::<Uuid>::new());
+  }
+
+  #[test]
+  fn expires_stalled_covering_animation() {
+    let (mut animations, mut worker_rx) = animations();
+    animations.now = fake_now;
+    let window = window(&mut animations);
+
+    start_move(&mut animations, &mut worker_rx, &window);
+
+    advance_clock(STALL_GRACE);
+    animations.expire_stalled();
+
+    assert!(!animations.owns_cloak(window.id()));
+    assert_eq!(animations.take_abandoned(), vec![window.id()]);
+    assert!(matches!(
+      commands(&mut worker_rx).as_slice(),
+      [WorkerCommand::Cancel { .. }]
+    ));
+
+    // The redraw that applies the final state isn't animated.
+    assert_eq!(
+      redraw(&mut animations, &window, moved_rect(), &config()),
+      Ownership::None
+    );
+  }
+
+  #[test]
+  fn expires_running_animation_after_its_duration() {
+    let (mut animations, mut worker_rx) = animations();
+    animations.now = fake_now;
+    animations.cloak = recording_cloak;
+    take_cloak_calls();
+    let window = window(&mut animations);
+
+    let sequence = start_move(&mut animations, &mut worker_rx, &window);
+
+    // Progress resets the deadline: the animation isn't expired by the
+    // time that was spent covering.
+    advance_clock(Duration::from_millis(1900));
+    cover(&mut animations, &window, sequence);
+
+    advance_clock(move_duration() + Duration::from_millis(1999));
+    animations.expire_stalled();
+    assert!(animations.owns_cloak(window.id()));
+
+    advance_clock(Duration::from_millis(1));
+    animations.expire_stalled();
+
+    // The window that the animation hid is shown again.
+    assert!(!animations.owns_cloak(window.id()));
+    assert_eq!(animations.take_abandoned(), vec![window.id()]);
+    assert_eq!(take_cloak_calls(), vec![true, false]);
   }
 
   #[test]
