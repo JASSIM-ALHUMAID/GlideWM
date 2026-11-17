@@ -24,12 +24,36 @@ use crate::{
   wm_state::WmState,
 };
 
+/// Queues the windows whose animation was given up on to be redrawn, so
+/// that their final state gets applied (see
+/// `Animations::take_abandoned`).
+///
+/// Returns whether any window was queued.
+pub fn queue_abandoned_redraws(state: &mut WmState) -> bool {
+  let mut is_queued = false;
+
+  for window_id in state.animations.take_abandoned() {
+    let window = state
+      .container_by_id(window_id)
+      .and_then(|container| container.as_window_container().ok());
+
+    if let Some(window) = window {
+      state.pending_sync.queue_container_to_redraw(window);
+      is_queued = true;
+    }
+  }
+
+  is_queued
+}
+
 pub fn platform_sync(
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
   let focused_container =
     state.focused_container().context("No focused container.")?;
+
+  queue_abandoned_redraws(state);
 
   if state.pending_sync.needs_focus_update() {
     sync_focus(&focused_container, state)?;
@@ -89,6 +113,13 @@ pub fn platform_sync(
   }
 
   state.pending_sync.clear();
+
+  // The animation worker may have turned out to be dead during the pass.
+  // The windows it was animating are redrawn in a second pass, which
+  // can't fail the same way since animations are disabled by then.
+  if queue_abandoned_redraws(state) {
+    return platform_sync(state, config);
+  }
 
   Ok(())
 }

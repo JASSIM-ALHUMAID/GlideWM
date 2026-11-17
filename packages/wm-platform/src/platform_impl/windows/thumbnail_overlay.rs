@@ -3,7 +3,10 @@
 //! See [`crate::thumbnail_overlay`](crate::thumbnail_overlay) for the
 //! public API.
 
-use std::{marker::PhantomData, sync::Once};
+use std::{
+  marker::PhantomData,
+  sync::{Mutex, PoisonError},
+};
 
 use windows::{
   core::{w, PCWSTR},
@@ -18,9 +21,10 @@ use windows::{
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
       CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-      GetSystemMetrics, GetWindowRect, PeekMessageW, RegisterClassW,
-      SetWindowPos, ShowWindow, TranslateMessage, HTTRANSPARENT,
-      HWND_TOPMOST, MSG, PM_REMOVE, SM_CXVIRTUALSCREEN,
+      GetSystemMetrics, GetTopWindow, GetWindow, GetWindowRect,
+      PeekMessageW, RegisterClassW, SetWindowPos, ShowWindow,
+      TranslateMessage, GW_HWNDNEXT, HTTRANSPARENT, HWND_TOPMOST, MSG,
+      PM_REMOVE, SM_CXVIRTUALSCREEN,
       SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
       SWP_NOACTIVATE, SW_SHOWNOACTIVATE, WM_NCHITTEST, WNDCLASSW,
       WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
@@ -56,6 +60,8 @@ impl ThumbnailOverlay {
 
     // SAFETY: The window class is registered above, and all pointer
     // arguments are either null or point to static strings.
+    // `GetModuleHandleW` with no module name returns the handle of the
+    // current executable, which is always valid.
     let handle = unsafe {
       CreateWindowExW(
         WS_EX_NOREDIRECTIONBITMAP
@@ -217,10 +223,35 @@ impl Drop for ThumbnailOverlay {
 }
 
 /// Implements [`dwm_flush`](crate::dwm_flush).
-pub(crate) fn dwm_flush() {
-  // SAFETY: `DwmFlush` takes no arguments. The result only reports
-  // whether the compositor had a frame to flush.
-  let _ = unsafe { DwmFlush() };
+pub(crate) fn dwm_flush() -> crate::Result<()> {
+  // SAFETY: `DwmFlush` takes no arguments and has no preconditions.
+  unsafe { DwmFlush() }?;
+
+  Ok(())
+}
+
+/// Maximum number of windows that [`top_level_z_order`] visits. Guards
+/// against a z-order that changes while it's walked.
+const MAX_Z_ORDER_WINDOWS: usize = 4096;
+
+/// Implements [`top_level_z_order`](crate::top_level_z_order).
+pub(crate) fn top_level_z_order() -> Vec<isize> {
+  let mut order = Vec::new();
+
+  // SAFETY: Passing no parent returns the topmost window of the z-order.
+  // Invalid handles make the calls return a null handle instead of being
+  // dereferenced.
+  let mut current = unsafe { GetTopWindow(None) };
+
+  while current.0 != 0 && order.len() < MAX_Z_ORDER_WINDOWS {
+    order.push(current.0);
+
+    // SAFETY: `current` was returned by the system; if the window was
+    // destroyed in the meantime, the call returns a null handle.
+    current = unsafe { GetWindow(current, GW_HWNDNEXT) };
+  }
+
+  order
 }
 
 /// Implements [`window_frame`](crate::window_frame).
@@ -254,26 +285,42 @@ fn virtual_screen_bounds() -> Rect {
   }
 }
 
-/// Registers the overlay's window class once per process.
-fn register_overlay_class() -> crate::Result<()> {
-  static REGISTER: Once = Once::new();
+/// Whether the overlay's window class is registered. Registration is
+/// retried by the next overlay if it failed, so that a transient failure
+/// doesn't disable animations for the rest of the process.
+static IS_CLASS_REGISTERED: Mutex<bool> = Mutex::new(false);
 
+/// Registers the overlay's window class once per process.
+///
+/// Returns an error if the class couldn't be registered, in which case the
+/// registration is attempted again on the next call.
+fn register_overlay_class() -> crate::Result<()> {
+  let mut is_registered = IS_CLASS_REGISTERED
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner);
+
+  if *is_registered {
+    return Ok(());
+  }
+
+  // SAFETY: Passing no module name returns the handle of the current
+  // process's executable, which stays valid for the process's lifetime.
   let instance = unsafe { GetModuleHandleW(None) }?;
 
-  REGISTER.call_once(|| {
-    let class = WNDCLASSW {
-      lpszClassName: OVERLAY_CLASS_NAME,
-      lpfnWndProc: Some(overlay_window_proc),
-      hInstance: instance.into(),
-      ..Default::default()
-    };
+  let class = WNDCLASSW {
+    lpszClassName: OVERLAY_CLASS_NAME,
+    lpfnWndProc: Some(overlay_window_proc),
+    hInstance: instance.into(),
+    ..Default::default()
+  };
 
-    // SAFETY: `class` is a valid, fully initialized struct whose class
-    // name points to a static string.
-    if unsafe { RegisterClassW(&raw const class) } == 0 {
-      tracing::warn!("Failed to register thumbnail overlay window class.");
-    }
-  });
+  // SAFETY: `class` is a valid, fully initialized struct whose class
+  // name points to a static string.
+  if unsafe { RegisterClassW(&raw const class) } == 0 {
+    return Err(windows::core::Error::from_win32().into());
+  }
+
+  *is_registered = true;
 
   Ok(())
 }

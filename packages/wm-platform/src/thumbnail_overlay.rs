@@ -45,6 +45,11 @@ pub struct ThumbnailFrame {
 /// This type is only available on Windows. It relies on DWM thumbnails,
 /// which draw any top-level window (including cloaked ones) without
 /// involving the window's application.
+///
+/// The overlay is a topmost window, so its thumbnails are drawn above all
+/// non-topmost windows, and also above other topmost windows that were
+/// raised before the overlay (e.g. the taskbar). Thumbnails can only be
+/// ordered relative to each other.
 #[cfg(target_os = "windows")]
 pub struct ThumbnailOverlay {
   inner: platform_impl::ThumbnailOverlay,
@@ -72,7 +77,8 @@ impl ThumbnailOverlay {
   ///
   /// The thumbnail isn't drawn until it's positioned with
   /// [`ThumbnailOverlay::update`]. Thumbnails are stacked in the order
-  /// that they're registered (the last registered one is on top).
+  /// that they're registered (the last registered one is on top), so a
+  /// thumbnail is moved to the top by registering it again.
   pub fn register(&mut self, source: isize) -> crate::Result<ThumbnailId> {
     self.inner.register(source)
   }
@@ -107,12 +113,31 @@ impl ThumbnailOverlay {
 ///
 /// Used to pace animations at the display refresh rate.
 ///
+/// Fails if the compositor can't be waited on (e.g. while the session is
+/// locked or disconnected). The call then returns immediately, so the
+/// caller must pace itself.
+///
 /// # Platform-specific
 ///
 /// This function is only available on Windows.
 #[cfg(target_os = "windows")]
-pub fn dwm_flush() {
-  platform_impl::dwm_flush();
+pub fn dwm_flush() -> crate::Result<()> {
+  platform_impl::dwm_flush()
+}
+
+/// Gets the handles of the top-level windows, from the topmost to the
+/// bottommost in the z-order.
+///
+/// The result is a snapshot: windows may be created, destroyed or
+/// reordered while it's taken.
+///
+/// # Platform-specific
+///
+/// This function is only available on Windows.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn top_level_z_order() -> Vec<isize> {
+  platform_impl::top_level_z_order()
 }
 
 /// Gets the current frame of the window with the given handle, in the

@@ -36,10 +36,34 @@
 //!
 //! Every wait has a timeout. When an animation can't continue (e.g. a
 //! thumbnail can't be registered), `Aborted` is reported and the main
-//! thread applies the window's final state without animating it.
+//! thread applies the window's final state without animating it. If the
+//! worker itself fails (it panics), it reports `Aborted` for every
+//! animation it knows of, removes all thumbnails and closes its command
+//! channel, which the main thread detects when it sends the next command.
+//!
+//! # Overlay lifetime
+//!
+//! The overlay window is created when the first thumbnail is registered,
+//! and released once the worker has been idle for `RESOURCE_IDLE_GRACE`,
+//! so that bursts of animations reuse it. The worker doesn't poll while
+//! idle: it sleeps until the next command, or until the grace period ends.
+//!
+//! # Stacking
+//!
+//! All thumbnails are drawn on one topmost overlay, where DWM stacks them
+//! in registration order. The worker keeps that order in line with the
+//! z-order of the animated windows (see `Worker::restack`), by registering
+//! thumbnails again when they're out of order. The overlay as a whole is
+//! above every non-topmost window, and above topmost windows that were
+//! raised before it (e.g. the taskbar), so animated windows are drawn
+//! over those while they animate.
 
 use std::{
+  any::Any,
+  cmp::Reverse,
   collections::HashSet,
+  panic::{self, AssertUnwindSafe},
+  sync::mpsc,
   time::{Duration, Instant},
 };
 
@@ -73,6 +97,13 @@ const REVEAL_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long the worker waits for a shown window to be uncloaked by the
 /// compositor before removing its thumbnail regardless.
 const UNCLOAK_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// How long the worker stays idle before it releases the resources that
+/// are only needed while animating (i.e. the overlay window).
+///
+/// Releasing right away would destroy and recreate the topmost overlay
+/// for every burst of animations (and when an animation is replaced).
+const RESOURCE_IDLE_GRACE: Duration = Duration::from_millis(1500);
 
 /// Maximum distance that an edge of a window may be from its expected
 /// position for the window to count as positioned. Applications can
@@ -177,11 +208,18 @@ pub trait ThumbnailBackend {
   /// Whether the window with the given handle is cloaked.
   fn is_cloaked(&self, handle: WindowId) -> bool;
 
+  /// Handles of the top-level windows, from the topmost to the
+  /// bottommost in the z-order.
+  fn z_order(&self) -> Vec<WindowId>;
+
   /// Blocks until the next composition frame.
+  ///
+  /// Implementations that can't wait for the compositor must pace the
+  /// worker themselves, so that frames don't race ahead.
   fn end_frame(&mut self);
 
   /// Releases resources that are only needed while animating. Called
-  /// once no thumbnails are registered.
+  /// once the worker has been idle for a while.
   fn release_resources(&mut self);
 
   /// Adapts to a change of the monitor setup.
@@ -211,11 +249,17 @@ enum Phase {
     settle: Rect,
     since: Instant,
 
+    /// Frame of the window when the animation began, i.e. before the
+    /// window was moved. Moves are applied asynchronously, so the window
+    /// of a busy application stays here for a while. That's not a settled
+    /// position, no matter how many frames it stays unchanged.
+    initial_frame: Option<Rect>,
+
     /// Frame of the window as of the previous composition frame.
     last_frame: Option<Rect>,
 
     /// Number of consecutive frames that the window's frame didn't
-    /// change.
+    /// change, since it left `initial_frame`.
     stable_frames: u32,
   },
 
@@ -247,6 +291,15 @@ struct Animation<Id> {
   group: u64,
   target: Target,
   thumbnail: Option<Id>,
+
+  /// Position in the order that thumbnails were registered in (the
+  /// highest one is drawn on top).
+  registered_at: u64,
+
+  /// How the thumbnail was drawn last, to draw it again after it's
+  /// registered again.
+  last_drawn: Option<ThumbnailFrame>,
+
   phase: Phase,
 }
 
@@ -257,20 +310,53 @@ pub struct Worker<B: ThumbnailBackend> {
 
   /// Number of composition frames that were completed.
   frame: u64,
+
+  /// Number of thumbnails that were registered, which orders them.
+  registrations: u64,
+
+  /// Whether the thumbnails' stacking order must be checked against the
+  /// windows' z-order.
+  needs_restack: bool,
+
+  /// Whether the backend may hold resources that are released while
+  /// idle.
+  has_resources: bool,
+
+  /// When the worker became idle, while it's idle.
+  idle_since: Option<Instant>,
 }
 
 impl<B: ThumbnailBackend> Worker<B> {
+  /// Creates a worker that draws with the given backend.
   pub fn new(backend: B) -> Self {
     Self {
       backend,
       animations: Vec::new(),
       frame: 0,
+      registrations: 0,
+      needs_restack: false,
+      has_resources: false,
+      idle_since: None,
     }
   }
 
   /// Whether no animations are in flight.
   pub fn is_idle(&self) -> bool {
     self.animations.is_empty()
+  }
+
+  /// When the worker releases its resources, if it's idle and holds any.
+  ///
+  /// An idle worker has nothing to do before then, so it can sleep until
+  /// the next command or this deadline, whichever comes first. The
+  /// resources are released by the next `Worker::tick` after the
+  /// deadline.
+  pub fn release_deadline(&self, now: Instant) -> Option<Instant> {
+    if !self.is_idle() || !self.has_resources {
+      return None;
+    }
+
+    Some(self.idle_since.unwrap_or(now) + RESOURCE_IDLE_GRACE)
   }
 
   /// Applies a command from the main thread.
@@ -355,9 +441,132 @@ impl<B: ThumbnailBackend> Worker<B> {
       }
     }
 
-    if self.is_idle() {
-      self.backend.release_resources();
+    if self.needs_restack {
+      self.restack(emit);
     }
+
+    if self.is_idle() {
+      let idle_since = *self.idle_since.get_or_insert(now);
+
+      if self.has_resources
+        && now.saturating_duration_since(idle_since) >= RESOURCE_IDLE_GRACE
+      {
+        self.backend.release_resources();
+        self.has_resources = false;
+      }
+    } else {
+      self.idle_since = None;
+    }
+  }
+
+  /// Registers the thumbnails again where they're stacked differently
+  /// than the windows they show.
+  ///
+  /// DWM draws the thumbnail that was registered last on top, so a
+  /// thumbnail is moved up by registering it again. Everything that's
+  /// above the lowest misplaced thumbnail is registered again to keep the
+  /// order of the rest. Animations whose thumbnail can't be registered
+  /// again are aborted.
+  fn restack(&mut self, emit: &mut impl FnMut(AnimationUpdate)) {
+    self.needs_restack = false;
+
+    let thumbnail_count = self
+      .animations
+      .iter()
+      .filter(|animation| animation.thumbnail.is_some())
+      .count();
+
+    if thumbnail_count < 2 {
+      return;
+    }
+
+    let z_order = self.backend.z_order();
+
+    let rank = |handle: WindowId| {
+      z_order
+        .iter()
+        .position(|candidate| *candidate == handle)
+        .unwrap_or(usize::MAX)
+    };
+
+    let mut current = (0..self.animations.len())
+      .filter(|&index| self.animations[index].thumbnail.is_some())
+      .collect::<Vec<_>>();
+
+    current.sort_by_key(|&index| self.animations[index].registered_at);
+
+    // Bottom-most windows are registered first. Windows that are gone
+    // from the z-order go to the bottom.
+    let mut desired = current.clone();
+
+    desired.sort_by_key(|&index| {
+      let animation = &self.animations[index];
+      (Reverse(rank(animation.handle)), animation.registered_at)
+    });
+
+    let Some(first_misplaced) = current
+      .iter()
+      .zip(&desired)
+      .position(|(current, desired)| current != desired)
+    else {
+      return;
+    };
+
+    let mut failed = Vec::new();
+
+    for &index in &desired[first_misplaced..] {
+      if !self.reregister(index) {
+        failed.push(index);
+      }
+    }
+
+    // Remove from the back, so that indices stay valid.
+    failed.sort_unstable_by(|a, b| b.cmp(a));
+
+    for index in failed {
+      let animation = self.animations.remove(index);
+
+      emit(AnimationUpdate::Aborted {
+        window_id: animation.window_id,
+        sequence: animation.sequence,
+      });
+    }
+  }
+
+  /// Registers the thumbnail of the animation at `index` again, on top of
+  /// the others, and draws it as it was drawn before.
+  ///
+  /// Returns `false` if that failed, in which case the animation has no
+  /// thumbnail and must be removed.
+  fn reregister(&mut self, index: usize) -> bool {
+    let animation = &mut self.animations[index];
+
+    if let Some(thumbnail) = animation.thumbnail.take() {
+      self.backend.unregister(thumbnail);
+    }
+
+    let thumbnail = match self.backend.register(animation.handle) {
+      Ok(thumbnail) => thumbnail,
+      Err(err) => {
+        tracing::warn!("Failed to register window thumbnail again: {err}");
+        return false;
+      }
+    };
+
+    self.registrations += 1;
+    animation.registered_at = self.registrations;
+    animation.thumbnail = Some(thumbnail);
+
+    if let Some(frame) = &animation.last_drawn {
+      if let Err(err) = self.backend.update(thumbnail, frame) {
+        tracing::warn!("Failed to draw window thumbnail again: {err}");
+        self.backend.unregister(thumbnail);
+        animation.thumbnail = None;
+        return false;
+      }
+    }
+
+    true
   }
 
   /// Starts the tweens of the groups whose animations are all ready.
@@ -394,6 +603,11 @@ impl<B: ThumbnailBackend> Worker<B> {
             animation.target.timing,
           ),
         };
+
+        // The main thread positioned the window (and set its z-order)
+        // before the animation was released, so this is when the windows'
+        // stacking is settled.
+        self.needs_restack = true;
       }
     }
   }
@@ -404,7 +618,8 @@ impl<B: ThumbnailBackend> Worker<B> {
     self.frame += 1;
   }
 
-  /// Removes all animations and their thumbnails.
+  /// Removes all animations and their thumbnails, and releases the
+  /// backend's resources.
   pub fn clear(&mut self) {
     for animation in self.animations.drain(..) {
       if let Some(thumbnail) = animation.thumbnail {
@@ -413,6 +628,24 @@ impl<B: ThumbnailBackend> Worker<B> {
     }
 
     self.backend.release_resources();
+    self.has_resources = false;
+  }
+
+  /// Reports every animation as aborted, and removes them with their
+  /// thumbnails.
+  ///
+  /// Used when the worker can't continue, so that the main thread applies
+  /// the final state of the windows. The reports are emitted before the
+  /// backend is touched, since that's what may have failed.
+  pub fn abort_all(&mut self, emit: &mut impl FnMut(AnimationUpdate)) {
+    for animation in &self.animations {
+      emit(AnimationUpdate::Aborted {
+        window_id: animation.window_id,
+        sequence: animation.sequence,
+      });
+    }
+
+    self.clear();
   }
 
   fn find(
@@ -440,12 +673,10 @@ impl<B: ThumbnailBackend> Worker<B> {
 
       false
     });
-
-    if self.is_idle() {
-      self.backend.release_resources();
-    }
   }
 
+  /// Starts drawing an animation, replacing the animation of the same
+  /// window, if any.
   fn begin(
     &mut self,
     request: BeginRequest,
@@ -453,11 +684,18 @@ impl<B: ThumbnailBackend> Worker<B> {
     emit: &mut impl FnMut(AnimationUpdate),
   ) {
     self.remove(request.window_id);
+    self.has_resources = true;
+
+    // The grace period starts when the last animation ends, not before it
+    // began.
+    self.idle_since = None;
 
     let aborted = AnimationUpdate::Aborted {
       window_id: request.window_id,
       sequence: request.sequence,
     };
+
+    let mut last_drawn = None;
 
     let (phase, thumbnail) = match request.start {
       StartFrame::Cover => {
@@ -480,13 +718,14 @@ impl<B: ThumbnailBackend> Worker<B> {
 
         let start = Frame::opaque(current);
 
-        if let Err(err) =
-          self.draw(request.handle, thumbnail, &start, None)
-        {
-          tracing::warn!("Failed to draw window thumbnail: {err}");
-          self.backend.unregister(thumbnail);
-          emit(aborted);
-          return;
+        match self.draw(request.handle, thumbnail, &start, None) {
+          Ok(drawn) => last_drawn = Some(drawn),
+          Err(err) => {
+            tracing::warn!("Failed to draw window thumbnail: {err}");
+            self.backend.unregister(thumbnail);
+            emit(aborted);
+            return;
+          }
         }
 
         let phase = Phase::Covering {
@@ -496,6 +735,8 @@ impl<B: ThumbnailBackend> Worker<B> {
           since: now,
         };
 
+        self.needs_restack = true;
+
         (phase, Some(thumbnail))
       }
       StartFrame::Hidden { from, settle } => (
@@ -503,12 +744,15 @@ impl<B: ThumbnailBackend> Worker<B> {
           from,
           settle,
           since: now,
+          initial_frame: self.backend.window_frame(request.handle),
           last_frame: None,
           stable_frames: 0,
         },
         None,
       ),
     };
+
+    self.registrations += 1;
 
     tracing::debug!(
       "Animating window (id={}, group={}) to {:?}.",
@@ -524,6 +768,8 @@ impl<B: ThumbnailBackend> Worker<B> {
       group: request.group,
       target: request.target,
       thumbnail,
+      registered_at: self.registrations,
+      last_drawn,
       phase,
     });
   }
@@ -574,6 +820,7 @@ impl<B: ThumbnailBackend> Worker<B> {
         from,
         settle,
         since,
+        initial_frame,
         last_frame,
         stable_frames,
       } => {
@@ -583,7 +830,12 @@ impl<B: ThumbnailBackend> Worker<B> {
           .as_ref()
           .is_some_and(|frame| is_near(frame, settle));
 
-        if current_frame.is_some() && current_frame == *last_frame {
+        // A window that hasn't left its initial frame hasn't processed the
+        // move yet, so it can't be settled however long it stays there.
+        let has_moved =
+          current_frame.is_some() && current_frame != *initial_frame;
+
+        if has_moved && current_frame == *last_frame {
           *stable_frames += 1;
         } else {
           *stable_frames = 0;
@@ -605,29 +857,8 @@ impl<B: ThumbnailBackend> Worker<B> {
         }
 
         let from = from.clone();
-        let handle = animation.handle;
-        let clip = animation.target.clip.clone();
 
-        let thumbnail = match self.backend.register(handle) {
-          Ok(thumbnail) => thumbnail,
-          Err(err) => {
-            tracing::warn!("Failed to register window thumbnail: {err}");
-            return Some(aborted);
-          }
-        };
-
-        self.animations[index].thumbnail = Some(thumbnail);
-
-        if let Err(err) =
-          self.draw(handle, thumbnail, &from, clip.as_ref())
-        {
-          tracing::warn!("Failed to draw window thumbnail: {err}");
-          return Some(aborted);
-        }
-
-        self.animations[index].phase = Phase::Ready { start: from };
-
-        None
+        self.show_settled(index, from)
       }
       Phase::Ready { .. } => None,
       Phase::Running { .. } => self.draw_running(index, now, emit),
@@ -659,6 +890,55 @@ impl<B: ThumbnailBackend> Worker<B> {
     }
   }
 
+  /// Registers the thumbnail of the animation at `index`, whose hidden
+  /// window settled, and draws it at `from`. The animation is ready to
+  /// start afterwards.
+  ///
+  /// Returns the final update of the animation if that failed.
+  fn show_settled(
+    &mut self,
+    index: usize,
+    from: Frame,
+  ) -> Option<AnimationUpdate> {
+    let animation = &self.animations[index];
+    let handle = animation.handle;
+    let clip = animation.target.clip.clone();
+
+    let aborted = AnimationUpdate::Aborted {
+      window_id: animation.window_id,
+      sequence: animation.sequence,
+    };
+
+    let thumbnail = match self.backend.register(handle) {
+      Ok(thumbnail) => thumbnail,
+      Err(err) => {
+        tracing::warn!("Failed to register window thumbnail: {err}");
+        return Some(aborted);
+      }
+    };
+
+    self.registrations += 1;
+    self.needs_restack = true;
+
+    let animation = &mut self.animations[index];
+    animation.thumbnail = Some(thumbnail);
+    animation.registered_at = self.registrations;
+
+    match self.draw(handle, thumbnail, &from, clip.as_ref()) {
+      Ok(drawn) => {
+        let animation = &mut self.animations[index];
+        animation.last_drawn = Some(drawn);
+        animation.phase = Phase::Ready { start: from };
+
+        None
+      }
+      Err(err) => {
+        tracing::warn!("Failed to draw window thumbnail: {err}");
+        Some(aborted)
+      }
+    }
+  }
+
   /// Draws the tween of the running animation at `index`, and moves the
   /// animation on once the tween is done.
   ///
@@ -685,13 +965,16 @@ impl<B: ThumbnailBackend> Worker<B> {
     let clip = animation.target.clip.clone();
     let handle = animation.handle;
 
-    if let Err(err) = self.draw(handle, thumbnail, &frame, clip.as_ref()) {
-      tracing::warn!("Failed to draw window thumbnail: {err}");
+    match self.draw(handle, thumbnail, &frame, clip.as_ref()) {
+      Ok(drawn) => self.animations[index].last_drawn = Some(drawn),
+      Err(err) => {
+        tracing::warn!("Failed to draw window thumbnail: {err}");
 
-      return Some(AnimationUpdate::Aborted {
-        window_id,
-        sequence,
-      });
+        return Some(AnimationUpdate::Aborted {
+          window_id,
+          sequence,
+        });
+      }
     }
 
     if !is_finished {
@@ -717,13 +1000,15 @@ impl<B: ThumbnailBackend> Worker<B> {
 
   /// Draws the thumbnail of the window with the given handle at the given
   /// frame, clipped to `clip`.
+  ///
+  /// Returns how the thumbnail was drawn.
   fn draw(
     &mut self,
     handle: WindowId,
     thumbnail: B::Id,
     frame: &Frame,
     clip: Option<&Rect>,
-  ) -> anyhow::Result<()> {
+  ) -> anyhow::Result<ThumbnailFrame> {
     // The source is sized from the window rect, since DWM reads `rcSource`
     // in window rect coordinates (which include the invisible resize
     // borders), while the visible frame size is what DWM reports as the
@@ -755,7 +1040,9 @@ impl<B: ThumbnailBackend> Worker<B> {
         },
       };
 
-    self.backend.update(thumbnail, &thumbnail_frame)
+    self.backend.update(thumbnail, &thumbnail_frame)?;
+
+    Ok(thumbnail_frame)
   }
 }
 
@@ -772,15 +1059,27 @@ fn is_near(rect: &Rect, expected: &Rect) -> bool {
 ///
 /// Returns `None` if the thread could not be spawned, in which case
 /// window animations are unavailable.
+///
+/// The worker closes the returned channel when it stops, so sending a
+/// command fails once the worker is gone.
 #[cfg(target_os = "windows")]
 pub fn spawn(
   update_tx: tokio::sync::mpsc::UnboundedSender<AnimationUpdate>,
-) -> Option<tokio::sync::mpsc::UnboundedSender<WorkerCommand>> {
-  let (command_tx, command_rx) = tokio::sync::mpsc::unbounded_channel();
+) -> Option<mpsc::Sender<WorkerCommand>> {
+  let (command_tx, command_rx) = mpsc::channel();
 
   std::thread::Builder::new()
     .name("animation-worker".to_owned())
-    .spawn(move || run(command_rx, &update_tx))
+    .spawn(move || {
+      run(
+        Worker::new(dwm::DwmBackend::default()),
+        &command_rx,
+        &mut |update| {
+          // The receiver is only gone while the WM exits.
+          let _ = update_tx.send(update);
+        },
+      );
+    })
     .map_err(|err| {
       tracing::error!("Failed to spawn animation worker: {err}");
     })
@@ -789,24 +1088,83 @@ pub fn spawn(
   Some(command_tx)
 }
 
-/// Runs the worker loop until every command sender is dropped.
-#[cfg(target_os = "windows")]
-fn run(
-  mut command_rx: tokio::sync::mpsc::UnboundedReceiver<WorkerCommand>,
-  update_tx: &tokio::sync::mpsc::UnboundedSender<AnimationUpdate>,
+/// Runs the worker until every command sender is dropped, or until it
+/// panics.
+///
+/// A panic doesn't leave windows stranded: every animation is reported as
+/// aborted and all thumbnails are removed. The command channel is closed
+/// when the caller drops `command_rx` after this returns.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn run<B: ThumbnailBackend>(
+  mut worker: Worker<B>,
+  command_rx: &mpsc::Receiver<WorkerCommand>,
+  emit: &mut impl FnMut(AnimationUpdate),
 ) {
-  let mut worker = Worker::new(dwm::DwmBackend::default());
-  let mut emit = |update| {
-    let _ = update_tx.send(update);
-  };
+  let result = panic::catch_unwind(AssertUnwindSafe(|| {
+    run_loop(&mut worker, command_rx, emit);
+  }));
 
+  match result {
+    Ok(()) => worker.clear(),
+    Err(payload) => {
+      tracing::error!(
+        "Animation worker panicked; animations are disabled: {}",
+        panic_message(payload.as_ref())
+      );
+
+      // Cleaning up uses the state that the panic may have left
+      // inconsistent, so a second panic is contained as well.
+      let cleanup = panic::catch_unwind(AssertUnwindSafe(|| {
+        worker.abort_all(emit);
+      }));
+
+      if cleanup.is_err() {
+        tracing::error!("Animation worker failed to clean up.");
+      }
+    }
+  }
+}
+
+/// Text of a panic payload.
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+  payload
+    .downcast_ref::<&str>()
+    .copied()
+    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+    .unwrap_or("unknown panic")
+}
+
+/// Applies commands and draws frames until every command sender is
+/// dropped.
+fn run_loop<B: ThumbnailBackend>(
+  worker: &mut Worker<B>,
+  command_rx: &mpsc::Receiver<WorkerCommand>,
+  emit: &mut impl FnMut(AnimationUpdate),
+) {
   loop {
-    // Block until there's something to animate while idle. The overlay
-    // window is released while idle, so no messages need processing.
+    // Sleep until there's something to do while idle: the next command,
+    // or the moment that the overlay is released.
     if worker.is_idle() {
-      match command_rx.blocking_recv() {
-        Some(command) => worker.handle(command, Instant::now(), &mut emit),
-        None => break,
+      let now = Instant::now();
+
+      let command = match worker.release_deadline(now) {
+        Some(deadline) => {
+          match command_rx
+            .recv_timeout(deadline.saturating_duration_since(now))
+          {
+            Ok(command) => Some(command),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+          }
+        }
+        None => match command_rx.recv() {
+          Ok(command) => Some(command),
+          Err(mpsc::RecvError) => return,
+        },
+      };
+
+      if let Some(command) = command {
+        worker.handle(command, Instant::now(), emit);
       }
     }
 
@@ -814,41 +1172,46 @@ fn run(
     // cancellations take effect immediately.
     loop {
       match command_rx.try_recv() {
-        Ok(command) => worker.handle(command, Instant::now(), &mut emit),
-        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-          worker.clear();
-          return;
-        }
+        Ok(command) => worker.handle(command, Instant::now(), emit),
+        Err(mpsc::TryRecvError::Empty) => break,
+        Err(mpsc::TryRecvError::Disconnected) => return,
       }
     }
 
-    worker.tick(Instant::now(), &mut emit);
+    worker.tick(Instant::now(), emit);
 
     // Pace the animation at the display refresh rate.
     if !worker.is_idle() {
       worker.end_frame();
     }
   }
-
-  worker.clear();
 }
 
 /// Thumbnail backend using DWM thumbnails.
 #[cfg(target_os = "windows")]
 mod dwm {
+  use std::time::Duration;
+
   use wm_platform::{
-    dwm_flush, is_window_cloaked, window_frame, Rect, ThumbnailFrame,
-    ThumbnailId, ThumbnailOverlay, WindowId,
+    dwm_flush, is_window_cloaked, top_level_z_order, window_frame, Rect,
+    ThumbnailFrame, ThumbnailId, ThumbnailOverlay, WindowId,
   };
 
   use super::ThumbnailBackend;
+
+  /// How long a frame is waited for when the compositor can't be waited
+  /// on (about one frame at 60 Hz).
+  const FALLBACK_FRAME: Duration = Duration::from_millis(16);
 
   /// Draws thumbnails on a [`ThumbnailOverlay`], which is created on
   /// demand and released while no animations are in flight.
   #[derive(Default)]
   pub struct DwmBackend {
     overlay: Option<ThumbnailOverlay>,
+
+    /// Number of consecutive frames that the compositor couldn't be
+    /// waited on. Only the first one of a streak is logged.
+    flush_failures: u32,
   }
 
   impl ThumbnailBackend for DwmBackend {
@@ -895,12 +1258,31 @@ mod dwm {
       is_window_cloaked(handle.0)
     }
 
+    fn z_order(&self) -> Vec<WindowId> {
+      top_level_z_order().into_iter().map(WindowId).collect()
+    }
+
     fn end_frame(&mut self) {
       if let Some(overlay) = &self.overlay {
         overlay.pump_messages();
       }
 
-      dwm_flush();
+      match dwm_flush() {
+        Ok(()) => self.flush_failures = 0,
+        Err(err) => {
+          // The flush returns immediately when it fails (e.g. in a locked
+          // or disconnected session), so frames are paced by sleeping.
+          if self.flush_failures == 0 {
+            tracing::debug!(
+              "Failed to wait for the compositor; pacing frames by \
+               sleeping: {err}"
+            );
+          }
+
+          self.flush_failures = self.flush_failures.saturating_add(1);
+          std::thread::sleep(FALLBACK_FRAME);
+        }
+      }
     }
 
     fn release_resources(&mut self) {
@@ -933,6 +1315,23 @@ mod tests {
     frames: HashMap<WindowId, Rect>,
     cloaked: HashMap<WindowId, bool>,
     released: u32,
+
+    /// Z-order of the windows, from the topmost to the bottommost.
+    z_order: Vec<WindowId>,
+
+    /// Makes the end of every frame panic, to simulate a worker bug.
+    panic_on_end_frame: bool,
+  }
+
+  impl FakeBackend {
+    /// Windows of the registered thumbnails, from the bottommost to the
+    /// topmost (i.e. in the order that they were registered).
+    fn stack(&self) -> Vec<WindowId> {
+      let mut ids = self.registered.keys().copied().collect::<Vec<_>>();
+      ids.sort_unstable();
+
+      ids.iter().map(|id| self.registered[id]).collect()
+    }
   }
 
   impl ThumbnailBackend for FakeBackend {
@@ -965,7 +1364,13 @@ mod tests {
       self.cloaked.get(&handle).copied().unwrap_or(false)
     }
 
-    fn end_frame(&mut self) {}
+    fn z_order(&self) -> Vec<WindowId> {
+      self.z_order.clone()
+    }
+
+    fn end_frame(&mut self) {
+      assert!(!self.panic_on_end_frame, "simulated worker bug");
+    }
 
     fn release_resources(&mut self) {
       self.released += 1;
@@ -1309,13 +1714,6 @@ mod tests {
     let id = Uuid::new_v4();
     let mut harness = Harness::new();
 
-    // The application keeps its window slightly larger than requested.
-    harness
-      .worker
-      .backend
-      .frames
-      .insert(HANDLE, Rect::from_xy(300, 0, 120, 100));
-
     harness.send(begin(
       id,
       StartFrame::Hidden {
@@ -1324,6 +1722,14 @@ mod tests {
       },
       target(300, true),
     ));
+
+    // The window is moved, but the application keeps it slightly larger
+    // than requested.
+    harness
+      .worker
+      .backend
+      .frames
+      .insert(HANDLE, Rect::from_xy(300, 0, 120, 100));
 
     for _ in 0..SETTLE_STABLE_FRAMES {
       harness.frame(16);
@@ -1334,6 +1740,269 @@ mod tests {
     // before the settle timeout.
     harness.frame(16);
     assert_eq!(harness.worker.backend.registered.len(), 1);
+  }
+
+  #[test]
+  fn busy_window_that_has_not_moved_does_not_settle_by_stability() {
+    let id = Uuid::new_v4();
+    let mut harness = Harness::new();
+
+    harness.send(begin(
+      id,
+      StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(300),
+      },
+      target(300, true),
+    ));
+
+    // The application hasn't processed the move yet, so the window stays
+    // at its old frame for far more than `SETTLE_STABLE_FRAMES` frames.
+    for _ in 0..(SETTLE_STABLE_FRAMES * 3) {
+      harness.frame(10);
+      assert!(harness.worker.backend.registered.is_empty());
+    }
+
+    // The timeout still applies (`SETTLE_TIMEOUT` is 250 ms).
+    harness.frame(250);
+    assert_eq!(harness.worker.backend.registered.len(), 1);
+  }
+
+  #[test]
+  fn stacks_thumbnails_in_window_z_order() {
+    let (lower_id, upper_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let (lower_handle, upper_handle) = (WindowId(1), WindowId(2));
+    let mut harness = Harness::new();
+
+    // The window that's animated first is on top of the other one.
+    harness.worker.backend.z_order = vec![lower_handle, upper_handle];
+    harness.worker.backend.frames.insert(lower_handle, rect(0));
+    harness.worker.backend.frames.insert(upper_handle, rect(0));
+
+    for (window_id, handle) in
+      [(lower_id, lower_handle), (upper_id, upper_handle)]
+    {
+      harness.send(WorkerCommand::Begin(BeginRequest {
+        window_id,
+        sequence: 1,
+        handle,
+        group: 1,
+        start: StartFrame::Cover,
+        target: target(500, true),
+      }));
+    }
+
+    // Registration order is the reverse of the z-order, so DWM would draw
+    // the thumbnails inverted.
+    assert_eq!(
+      harness.worker.backend.stack(),
+      vec![lower_handle, upper_handle]
+    );
+
+    harness.frame(16);
+
+    // The topmost window's thumbnail was registered last.
+    assert_eq!(
+      harness.worker.backend.stack(),
+      vec![upper_handle, lower_handle]
+    );
+
+    // Registering again must not leave a thumbnail undrawn.
+    for id in harness.worker.backend.registered.keys() {
+      assert!(
+        harness.worker.backend.updates.iter().any(|(updated, _)| {
+          updated == id
+        }),
+        "thumbnail {id} was never drawn"
+      );
+    }
+
+    // Once ordered, nothing is registered again.
+    let registrations = harness.worker.backend.next_id;
+    harness.frame(16);
+    harness.frame(16);
+    assert_eq!(harness.worker.backend.next_id, registrations);
+  }
+
+  #[test]
+  fn keeps_registration_order_of_unknown_windows() {
+    let mut harness = Harness::new();
+    let other_handle = WindowId(7);
+    harness.worker.backend.frames.insert(other_handle, rect(0));
+
+    harness.send(begin(Uuid::new_v4(), StartFrame::Cover, target(500, true)));
+    harness.send(WorkerCommand::Begin(BeginRequest {
+      window_id: Uuid::new_v4(),
+      sequence: 1,
+      handle: other_handle,
+      group: 1,
+      start: StartFrame::Cover,
+      target: target(500, true),
+    }));
+
+    harness.frame(16);
+
+    assert_eq!(harness.worker.backend.next_id, 2);
+    assert_eq!(harness.worker.backend.stack(), vec![HANDLE, other_handle]);
+  }
+
+  #[test]
+  fn releases_resources_after_idle_grace() {
+    let id = Uuid::new_v4();
+    let mut harness = Harness::new();
+
+    harness.send(begin(id, StartFrame::Cover, target(500, true)));
+    assert!(harness.worker.release_deadline(harness.now).is_none());
+
+    harness.send(WorkerCommand::Cancel { window_id: id });
+    harness.frame(0);
+
+    // The overlay is kept for the next animation.
+    assert_eq!(
+      harness.worker.release_deadline(harness.now),
+      Some(harness.now + RESOURCE_IDLE_GRACE)
+    );
+
+    harness.frame(1000);
+    assert_eq!(harness.worker.backend.released, 0);
+
+    harness.frame(500);
+    assert_eq!(harness.worker.backend.released, 1);
+    assert!(harness.worker.release_deadline(harness.now).is_none());
+
+    // Idle frames don't release again.
+    harness.frame(5000);
+    assert_eq!(harness.worker.backend.released, 1);
+  }
+
+  #[test]
+  fn reuses_resources_when_animation_is_replaced() {
+    let id = Uuid::new_v4();
+    let mut harness = Harness::new();
+
+    harness.send(begin(id, StartFrame::Cover, target(500, true)));
+    harness.frame(16);
+
+    // Replacing the only animation leaves the worker idle for a moment.
+    harness.send(begin(id, StartFrame::Cover, target(800, true)));
+    harness.frame(16);
+
+    assert_eq!(harness.worker.backend.released, 0);
+
+    // The grace period restarts after the last animation.
+    harness.send(WorkerCommand::Cancel { window_id: id });
+    harness.frame(0);
+    harness.frame(1000);
+    harness.send(begin(id, StartFrame::Cover, target(500, true)));
+    harness.frame(1000);
+    harness.frame(16);
+
+    assert_eq!(harness.worker.backend.released, 0);
+  }
+
+  #[test]
+  fn aborts_every_animation_and_clears_thumbnails() {
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut harness = Harness::new();
+
+    harness.send(begin(first, StartFrame::Cover, target(500, true)));
+    harness.send(WorkerCommand::Begin(BeginRequest {
+      window_id: second,
+      sequence: 1,
+      handle: HANDLE,
+      group: 1,
+      start: StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(300),
+      },
+      target: target(300, true),
+    }));
+
+    let updates = &mut harness.updates;
+    harness
+      .worker
+      .abort_all(&mut |update| updates.push(update));
+
+    assert_eq!(
+      harness.take_updates(),
+      vec![
+        AnimationUpdate::Aborted {
+          window_id: first,
+          sequence: 1
+        },
+        AnimationUpdate::Aborted {
+          window_id: second,
+          sequence: 1
+        }
+      ]
+    );
+    assert!(harness.worker.backend.registered.is_empty());
+    assert!(harness.worker.is_idle());
+  }
+
+  /// Runs a worker on a thread, like the real one, and returns the sender
+  /// of its commands, the receiver of its updates, and the thread.
+  fn spawn_worker(
+    backend: FakeBackend,
+  ) -> (
+    mpsc::Sender<WorkerCommand>,
+    mpsc::Receiver<AnimationUpdate>,
+    std::thread::JoinHandle<()>,
+  ) {
+    let (command_tx, command_rx) = mpsc::channel();
+    let (update_tx, update_rx) = mpsc::channel();
+
+    let thread = std::thread::spawn(move || {
+      run(Worker::new(backend), &command_rx, &mut |update| {
+        let _ = update_tx.send(update);
+      });
+    });
+
+    (command_tx, update_rx, thread)
+  }
+
+  const THREAD_TIMEOUT: Duration = Duration::from_secs(10);
+
+  #[test]
+  fn panicking_worker_aborts_animations_and_closes_channel() {
+    let id = Uuid::new_v4();
+
+    let mut backend = FakeBackend::default();
+    backend.frames.insert(HANDLE, rect(0));
+    backend.panic_on_end_frame = true;
+
+    let (command_tx, update_rx, thread) = spawn_worker(backend);
+
+    command_tx
+      .send(begin(id, StartFrame::Cover, target(500, true)))
+      .unwrap();
+
+    // The animation that the panic interrupted is reported.
+    assert_eq!(
+      update_rx.recv_timeout(THREAD_TIMEOUT),
+      Ok(AnimationUpdate::Aborted {
+        window_id: id,
+        sequence: 1
+      })
+    );
+
+    thread.join().unwrap();
+
+    // The main thread finds out that the worker is gone by failing to
+    // send to it.
+    assert!(command_tx.send(WorkerCommand::DisplaysChanged).is_err());
+  }
+
+  #[test]
+  fn worker_stops_when_command_channel_closes() {
+    let (command_tx, _update_rx, thread) =
+      spawn_worker(FakeBackend::default());
+
+    drop(command_tx);
+
+    // Joins instead of hanging, since an idle worker is woken up by the
+    // channel closing.
+    thread.join().unwrap();
   }
 
   #[test]

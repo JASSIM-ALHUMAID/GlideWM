@@ -576,6 +576,13 @@ impl NativeWindow {
   ///   minimize by the user. Apps that minimize to the tray do that here
   ///   too. Hung windows (and windows that can't be posted to) are
   ///   minimized directly by the system instead.
+  ///
+  ///   A posted request isn't carried out yet when this returns, so the
+  ///   request is remembered (shared between clones of the window):
+  ///   repeated calls do nothing while it's pending, until
+  ///   [`NativeWindow::is_minimized`] reports the window as minimized. If
+  ///   the window isn't minimized half a second after the request, the next
+  ///   call minimizes it directly through the system instead.
   pub fn minimize(&self) -> crate::Result<()> {
     self.inner.minimize()
   }
