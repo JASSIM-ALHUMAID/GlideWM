@@ -103,13 +103,13 @@ pub fn set_tiling_direction(
   container: Container,
   state: &mut WmState,
   config: &UserConfig,
-  tiling_direction: &TilingDirection,
+  tiling_direction: TilingDirection,
 ) -> anyhow::Result<()> {
   let direction_container = container
     .direction_container()
     .context("No direction container.")?;
 
-  if direction_container.tiling_direction() == *tiling_direction {
+  if direction_container.tiling_direction() == tiling_direction {
     Ok(())
   } else {
     toggle_tiling_direction(container, state, config)

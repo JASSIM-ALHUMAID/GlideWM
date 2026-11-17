@@ -6,9 +6,12 @@
 //! default behavior that other layouts override (see `super`).
 
 use anyhow::Context;
-use wm_common::{TilingDirection, WindowState};
+use wm_common::{
+  LayoutSwitchBehavior, TilingDirection, WindowState, WorkspaceLayout,
+};
 use wm_platform::{Direction, Rect};
 
+use super::{InsertionPlan, LayoutBehavior};
 use crate::{
   commands::container::{
     flatten_child_split_containers, move_container_within_tree,
@@ -26,6 +29,52 @@ use crate::{
   wm_state::WmState,
 };
 
+/// The default tiling layout.
+///
+/// Uses the share-based defaults of [`LayoutBehavior`].
+pub(super) struct TilingLayout;
+
+impl LayoutBehavior for TilingLayout {
+  fn insertion_target(
+    &self,
+    window_state: &WindowState,
+    focused_container: &Container,
+    workspace: &Workspace,
+  ) -> anyhow::Result<InsertionPlan> {
+    insertion_target(window_state, focused_container, workspace)
+  }
+
+  fn insert_window_into_workspace(
+    &self,
+    window: &WindowContainer,
+    target_workspace: &Workspace,
+    insertion_sibling: Option<WindowContainer>,
+    state: &mut WmState,
+  ) -> anyhow::Result<()> {
+    insert_window_into_workspace(
+      window,
+      target_workspace,
+      insertion_sibling,
+      state,
+    )
+  }
+
+  fn on_layout_activated(
+    &self,
+    workspace: &Workspace,
+    _prev_layout: &WorkspaceLayout,
+    _behavior: LayoutSwitchBehavior,
+    _state: &WmState,
+  ) -> anyhow::Result<()> {
+    // Sizes set while another layout was active can sum to more than the
+    // full viewport (e.g. viewport fractions of a strip). A BSP tree is
+    // made of even splits, so its sizes already fill the viewport.
+    normalize_sizes(workspace);
+
+    Ok(())
+  }
+}
+
 /// Rect of a tiling child that shares the space of its parent with its
 /// siblings.
 ///
@@ -35,7 +84,7 @@ use crate::{
 /// tiling layout.
 pub(crate) fn shared_child_rect(
   child: &TilingContainer,
-  parent_direction: &TilingDirection,
+  parent_direction: TilingDirection,
   parent_rect: &Rect,
 ) -> anyhow::Result<Rect> {
   let (horizontal_gap, vertical_gap) = child.inner_gaps()?;
@@ -102,7 +151,7 @@ pub(super) fn child_rect(
   workspace: &Workspace,
   parent_rect: &Rect,
 ) -> anyhow::Result<Rect> {
-  shared_child_rect(child, &workspace.tiling_direction(), parent_rect)
+  shared_child_rect(child, workspace.tiling_direction(), parent_rect)
 }
 
 /// Sizes `child` to an even share of the space alongside its siblings
@@ -231,11 +280,11 @@ pub(super) fn resize_container(
 ///      tiling window found.
 ///   3. If no tiling windows exist, append to the workspace.
 /// - For non-tiling windows: Always append to the workspace.
-pub(super) fn insertion_target(
+fn insertion_target(
   window_state: &WindowState,
   focused_container: &Container,
   focused_workspace: &Workspace,
-) -> anyhow::Result<(Container, usize)> {
+) -> anyhow::Result<InsertionPlan> {
   if *window_state == WindowState::Tiling {
     let sibling = match focused_container {
       Container::TilingWindow(_) => Some(focused_container.clone()),
@@ -245,17 +294,17 @@ pub(super) fn insertion_target(
     };
 
     if let Some(sibling) = sibling {
-      return Ok((
-        sibling.parent().context("No parent.")?,
-        sibling.index() + 1,
-      ));
+      return Ok(InsertionPlan::Child {
+        parent: sibling.parent().context("No parent.")?,
+        index: sibling.index() + 1,
+      });
     }
   }
 
-  Ok((
-    focused_workspace.clone().into(),
-    focused_workspace.child_count(),
-  ))
+  Ok(InsertionPlan::Child {
+    parent: focused_workspace.clone().into(),
+    index: focused_workspace.child_count(),
+  })
 }
 
 /// Inserts a window into the target workspace.
@@ -263,7 +312,7 @@ pub(super) fn insertion_target(
 /// The window is inserted into the sibling's parent at the sibling's
 /// index + 1, or appended to the workspace if there is no sibling to
 /// insert after.
-pub(super) fn insert_window_into_workspace(
+fn insert_window_into_workspace(
   window: &WindowContainer,
   target_workspace: &Workspace,
   insertion_sibling: Option<WindowContainer>,

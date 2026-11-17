@@ -24,15 +24,7 @@ pub fn detach_container(child_to_remove: Container) -> anyhow::Result<()> {
 
   let parent = child_to_remove.parent().context("No parent.")?;
 
-  parent
-    .borrow_children_mut()
-    .retain(|c| c.id() != child_to_remove.id());
-
-  parent
-    .borrow_child_focus_order_mut()
-    .retain(|id| *id != child_to_remove.id());
-
-  *child_to_remove.borrow_parent_mut() = None;
+  unlink_container(&child_to_remove)?;
 
   // Redistribute the freed up space amongst the siblings if the removed
   // container is a tiling container. Layouts whose children are sized
@@ -40,6 +32,30 @@ pub fn detach_container(child_to_remove: Container) -> anyhow::Result<()> {
   if let Ok(child_to_remove) = child_to_remove.as_tiling_container() {
     layouts::on_child_detached(&child_to_remove, &parent);
   }
+
+  Ok(())
+}
+
+/// Unlinks a container from its parent, and nothing else.
+///
+/// Unlike [`detach_container`], this neither flattens a parent split
+/// container that becomes redundant, nor redistributes the space that the
+/// container leaves behind. Callers that rebuild part of the tree (e.g.
+/// the BSP layout's tree rebuild) use it to take containers out of the
+/// tree while they assign every size themselves afterwards. The
+/// container's own sizes are left as-is.
+pub fn unlink_container(child: &Container) -> anyhow::Result<()> {
+  let parent = child.parent().context("No parent.")?;
+
+  parent
+    .borrow_children_mut()
+    .retain(|c| c.id() != child.id());
+
+  parent
+    .borrow_child_focus_order_mut()
+    .retain(|id| *id != child.id());
+
+  *child.borrow_parent_mut() = None;
 
   Ok(())
 }

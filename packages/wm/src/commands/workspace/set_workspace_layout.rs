@@ -1,13 +1,16 @@
 use wm_common::{LayoutSwitchBehavior, WmEvent, WorkspaceLayout};
 
 use crate::{
-  layouts, models::Workspace, traits::CommonGetters, wm_state::WmState,
+  layouts::{self, ScrollAxisPolicy},
+  models::Workspace,
+  traits::CommonGetters,
+  wm_state::WmState,
 };
 
 /// Switches the layout used by a workspace at runtime.
 ///
 /// Layout-specific state updates are applied via
-/// [`layouts::on_layout_changed`] (e.g. switching to scrolling clamps
+/// [`layouts::apply_workspace_config`] (e.g. switching to scrolling clamps
 /// sizes to the valid range of viewport fractions and resets the scroll
 /// offset so that the focused descendant stays visible). Switching back
 /// to tiling rescales the existing sizes so that the children fill the
@@ -16,9 +19,11 @@ use crate::{
 /// `docs/scrolling-layout.md`).
 ///
 /// `behavior` decides whether the existing children are rearranged into
-/// the new layout (see [`layouts::on_layout_changed`]).
+/// the new layout.
 ///
-/// The updated config is recorded as a session override (see
+/// The switch is all-or-nothing: if the workspace can't be switched, it
+/// keeps its previous config, and no session override is recorded. When
+/// it succeeds, the updated config is recorded as a session override (see
 /// [`WmState::set_workspace_config_override`]), so that the switch
 /// survives the workspace being destroyed while empty.
 ///
@@ -39,16 +44,16 @@ pub fn set_workspace_layout(
 
   let mut updated_config = workspace.config();
   updated_config.layout = layout.clone();
-  workspace.set_config(updated_config.clone());
-  state.set_workspace_config_override(updated_config);
 
-  layouts::on_layout_changed(
+  layouts::apply_workspace_config(
     workspace,
-    &prev_layout,
-    layout,
+    &updated_config,
     behavior,
+    ScrollAxisPolicy::KeepCurrent,
     state,
   )?;
+
+  state.set_workspace_config_override(updated_config);
 
   state
     .pending_sync
@@ -67,7 +72,9 @@ mod tests {
 
   use super::*;
   use crate::{
-    commands::container::{attach_container, set_focused_descendant},
+    commands::container::{
+      attach_container, attach_new_window, set_focused_descendant,
+    },
     models::{Monitor, TilingWindow, Workspace},
     test_utils::mock_scrolling_workspace,
     traits::{PositionGetters, TilingSizeGetters},
@@ -237,8 +244,7 @@ mod tests {
 
     // The updated config is kept as a session override, so that the
     // switch survives the workspace being destroyed while empty.
-    let override_config =
-      state.workspace_config_overrides.get("1").unwrap();
+    let override_config = state.workspace_config_override("1").unwrap();
 
     assert_eq!(override_config.layout, WorkspaceLayout::Tiling);
   }
@@ -284,8 +290,47 @@ mod tests {
     )
     .unwrap();
 
-    let size = layouts::default_child_size(&workspace).unwrap();
+    let new_window = TilingWindow::mock().call();
+    attach_new_window(
+      &new_window.clone().into(),
+      &workspace.clone().into(),
+      None,
+    )
+    .unwrap();
 
-    assert!((size - 0.8).abs() < f32::EPSILON);
+    assert!((new_window.tiling_size() - 0.8).abs() < f32::EPSILON);
+  }
+
+  #[test]
+  fn failed_switch_keeps_config_and_records_no_override() {
+    // A workspace that isn't attached to a monitor has no bounds, so its
+    // children can't be rearranged into the new layout.
+    let workspace = Workspace::mock().call();
+    let window = TilingWindow::mock().call();
+
+    attach_container(
+      &window.clone().into(),
+      &workspace.clone().into(),
+      None,
+    )
+    .unwrap();
+
+    let mut state = WmState::mock();
+
+    let result = set_workspace_layout(
+      &workspace,
+      &WorkspaceLayout::Bsp,
+      LayoutSwitchBehavior::Reflow,
+      &mut state,
+    );
+
+    assert!(result.is_err());
+    assert_eq!(workspace.layout(), WorkspaceLayout::Tiling);
+    assert!(state.workspace_config_override("1").is_none());
+    assert!(!state.pending_sync.has_changes());
+
+    // The window is still in the workspace.
+    assert_eq!(workspace.child_count(), 1);
+    assert_eq!(window.parent().unwrap().id(), workspace.id());
   }
 }

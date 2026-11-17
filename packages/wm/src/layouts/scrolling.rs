@@ -8,13 +8,18 @@
 //! See `docs/scrolling-layout.md` for the design and semantics of the
 //! layout, and `docs/layouts.md` for how layouts fit into the codebase.
 
+use anyhow::Context;
 use wm_common::{
-  OffscreenWindows, ScrollAlign, ScrollConfig, ScrollInsertPosition,
-  TilingDirection, WindowState,
+  LayoutSwitchBehavior, OffscreenWindows, ScrollAlign, ScrollConfig,
+  ScrollInsertPosition, TilingDirection, WindowState, WorkspaceConfig,
+  WorkspaceLayout,
 };
 use wm_platform::{Direction, Rect};
 
-use super::WindowPlacement;
+use super::{
+  bsp, ChildOrigin, DirectChildResize, InsertionPlan, LayoutBehavior,
+  WindowPlacement,
+};
 use crate::{
   commands::{
     container::move_container_within_tree,
@@ -22,13 +27,212 @@ use crate::{
       move_to_workspace_in_direction, tiling_sibling_in_direction,
     },
   },
-  models::{Container, TilingContainer, TilingWindow, Workspace},
+  models::{
+    Container, DirectionContainer, TilingContainer, TilingWindow,
+    WindowContainer, Workspace,
+  },
   traits::{
     CommonGetters, PositionGetters, TilingDirectionGetters,
     TilingSizeGetters,
   },
   wm_state::WmState,
 };
+
+/// The scrolling layout.
+///
+/// Direct children are strip items that are sized independently, as
+/// fractions of the viewport.
+pub(super) struct ScrollingLayout;
+
+impl LayoutBehavior for ScrollingLayout {
+  fn child_rect(
+    &self,
+    workspace: &Workspace,
+    child: &TilingContainer,
+    parent_rect: &Rect,
+  ) -> anyhow::Result<Rect> {
+    child_rect(workspace, child, parent_rect)
+  }
+
+  fn on_child_attached(
+    &self,
+    child: &TilingContainer,
+    parent: &Container,
+    origin: ChildOrigin,
+  ) {
+    // Strip items are sized independently of their siblings: a new window
+    // gets the default size from the workspace's scroll config, and
+    // existing containers keep their size.
+    if let (ChildOrigin::NewWindow, Container::Workspace(workspace)) =
+      (origin, parent)
+    {
+      child.set_tiling_size(default_item_size(workspace));
+    }
+  }
+
+  fn on_child_detached(
+    &self,
+    _child: &TilingContainer,
+    _parent: &Container,
+  ) {
+    // The remaining strip items keep their size.
+  }
+
+  fn child_length_reference(
+    &self,
+    workspace: &Workspace,
+  ) -> anyhow::Result<Option<i32>> {
+    Ok(Some(viewport_extent(workspace)?))
+  }
+
+  fn resize_container(
+    &self,
+    container: &TilingContainer,
+    target_size: f32,
+  ) {
+    resize_item(container, target_size);
+  }
+
+  fn direct_child_resize(
+    &self,
+    parent: &DirectionContainer,
+    is_width_resize: bool,
+  ) -> DirectChildResize {
+    // A strip item is resized directly along the scroll axis, regardless
+    // of whether it has siblings. Cross-axis resizes are ignored, since
+    // strip items fill the viewport cross-axis.
+    let is_inverse_resize = match parent.tiling_direction() {
+      TilingDirection::Horizontal => !is_width_resize,
+      TilingDirection::Vertical => is_width_resize,
+    };
+
+    if is_inverse_resize {
+      DirectChildResize::Skip
+    } else {
+      DirectChildResize::Resize
+    }
+  }
+
+  fn split_child_flattening(&self) -> super::SplitChildFlattening {
+    super::SplitChildFlattening::PreserveColumns
+  }
+
+  fn insertion_target(
+    &self,
+    window_state: &WindowState,
+    focused_container: &Container,
+    workspace: &Workspace,
+  ) -> anyhow::Result<InsertionPlan> {
+    let (parent, index) =
+      insertion_target(window_state, focused_container, workspace);
+
+    Ok(InsertionPlan::Child { parent, index })
+  }
+
+  fn insert_window_into_workspace(
+    &self,
+    window: &WindowContainer,
+    target_workspace: &Workspace,
+    insertion_sibling: Option<WindowContainer>,
+    state: &mut WmState,
+  ) -> anyhow::Result<()> {
+    insert_window_into_workspace(
+      window,
+      target_workspace,
+      insertion_sibling,
+      state,
+    )
+  }
+
+  fn move_child_in_direction(
+    &self,
+    window: &TilingWindow,
+    workspace: &Workspace,
+    direction: &Direction,
+    state: &mut WmState,
+  ) -> Option<anyhow::Result<()>> {
+    Some(move_child_in_direction(window, workspace, direction, state))
+  }
+
+  fn move_without_target_ancestor(
+    &self,
+    window: &TilingWindow,
+    direction: &Direction,
+    state: &mut WmState,
+    _config: &crate::user_config::UserConfig,
+  ) -> anyhow::Result<()> {
+    // Strip-style layouts never flip their axis, and move the window to
+    // the workspace in the given direction instead.
+    move_to_workspace_in_direction(
+      &window.clone().into(),
+      direction,
+      state,
+    )
+  }
+
+  fn toggle_child_direction(
+    &self,
+    parent: &DirectionContainer,
+  ) -> Option<DirectionContainer> {
+    let DirectionContainer::Workspace(workspace) = parent else {
+      return None;
+    };
+
+    // Toggling the direction of a strip item flips the workspace's scroll
+    // axis. Wrapping the item in a split container would create an
+    // unwanted column.
+    workspace.set_tiling_direction(workspace.tiling_direction().inverse());
+
+    Some(workspace.clone().into())
+  }
+
+  fn rescale_factor_for_move(&self, container_to_move: &Container) -> f32 {
+    rescale_factor_for_move(container_to_move)
+  }
+
+  fn supports_scrolling(&self) -> bool {
+    true
+  }
+
+  fn clips_children_to_viewport(&self) -> bool {
+    true
+  }
+
+  fn window_placement(
+    &self,
+    window: &TilingWindow,
+    rect: Rect,
+  ) -> anyhow::Result<WindowPlacement> {
+    placement(window, rect)
+  }
+
+  fn initial_tiling_direction(
+    &self,
+    config: &WorkspaceConfig,
+    _monitor_rect: &Rect,
+  ) -> TilingDirection {
+    // Scrolling workspaces initialize their scroll axis from config.
+    config.scroll.axis
+  }
+
+  fn on_layout_activated(
+    &self,
+    workspace: &Workspace,
+    prev_layout: &WorkspaceLayout,
+    behavior: LayoutSwitchBehavior,
+    state: &WmState,
+  ) -> anyhow::Result<()> {
+    // The BSP tree's root split holds the entire mosaic; dissolve it so
+    // that its children become individual strip items.
+    if behavior == LayoutSwitchBehavior::Reflow
+      && *prev_layout == WorkspaceLayout::Bsp
+    {
+      bsp::collapse_root_split(workspace)?;
+    }
+
+    normalize(workspace, state)
+  }
+}
 
 /// Extent (width or height) of the workspace viewport along the scroll
 /// axis.
@@ -54,21 +258,69 @@ fn item_extent(item: &TilingContainer, viewport_extent: i32) -> i32 {
   extent.max(1)
 }
 
-/// Extent of a single strip item along the scroll axis in pixels.
-///
-/// A lone strip item always fills the entire viewport (like a single
-/// column in Niri). Its stored tiling size is kept as-is and applies
-/// again as soon as the workspace has more than one tiling child.
-fn strip_item_extent(
+/// Inner gap between adjacent strip items of a workspace, along its scroll
+/// axis.
+fn inner_gap(
   workspace: &Workspace,
   item: &TilingContainer,
-  viewport_extent: i32,
-) -> i32 {
-  if workspace.tiling_children().nth(1).is_none() {
-    return viewport_extent;
+) -> anyhow::Result<i32> {
+  let (horizontal_gap, vertical_gap) = item.inner_gaps()?;
+
+  Ok(match workspace.tiling_direction() {
+    TilingDirection::Vertical => vertical_gap,
+    TilingDirection::Horizontal => horizontal_gap,
+  })
+}
+
+/// Where the strip items of a workspace are along the scroll axis, laid
+/// out back to back with an inner gap between each pair of adjacent items.
+///
+/// Computed in a single pass over the items, so that the extent of the
+/// strip and the offset of an item don't each re-sum the items before it.
+/// Spans start at the beginning of the strip: the scroll offset and the
+/// viewport's position are not applied.
+struct StripLayout {
+  spans: Vec<AxisSpan>,
+}
+
+impl StripLayout {
+  /// Lays out the given strip items.
+  ///
+  /// A lone strip item always fills the entire viewport (like a single
+  /// column in Niri). Its stored tiling size is kept as-is and applies
+  /// again as soon as the workspace has more than one tiling child.
+  fn new(
+    items: &[TilingContainer],
+    viewport_extent: i32,
+    inner_gap: i32,
+  ) -> Self {
+    let is_lone_item = items.len() == 1;
+    let mut start = 0;
+
+    let spans = items
+      .iter()
+      .map(|item| {
+        let extent = if is_lone_item {
+          viewport_extent
+        } else {
+          item_extent(item, viewport_extent)
+        };
+
+        let span = AxisSpan { start, extent };
+        start += extent + inner_gap;
+
+        span
+      })
+      .collect();
+
+    Self { spans }
   }
 
-  item_extent(item, viewport_extent)
+  /// Total extent of the strip, including the inner gaps. `0` for an empty
+  /// strip.
+  fn extent(&self) -> i32 {
+    self.spans.last().map_or(0, |span| span.end())
+  }
 }
 
 /// Total extent of the strip of tiling children in pixels along the
@@ -84,23 +336,9 @@ pub fn strip_extent(workspace: &Workspace) -> anyhow::Result<i32> {
     return Ok(0);
   };
 
-  let (horizontal_gap, vertical_gap) = first_child.inner_gaps()?;
-  let inner_gap = match workspace.tiling_direction() {
-    TilingDirection::Vertical => vertical_gap,
-    TilingDirection::Horizontal => horizontal_gap,
-  };
+  let inner_gap = inner_gap(workspace, first_child)?;
 
-  let mut extent = 0;
-
-  for (index, child) in children.iter().enumerate() {
-    if index > 0 {
-      extent += inner_gap;
-    }
-
-    extent += strip_item_extent(workspace, child, viewport);
-  }
-
-  Ok(extent)
+  Ok(StripLayout::new(&children, viewport, inner_gap).extent())
 }
 
 /// Maximum scroll offset for the current strip contents.
@@ -129,7 +367,7 @@ struct AxisSpan {
 
 impl AxisSpan {
   /// Span of `rect` along the given scroll axis.
-  fn of_rect(rect: &Rect, axis: &TilingDirection) -> Self {
+  fn of_rect(rect: &Rect, axis: TilingDirection) -> Self {
     match axis {
       TilingDirection::Horizontal => Self {
         start: rect.x(),
@@ -142,10 +380,12 @@ impl AxisSpan {
     }
   }
 
+  /// Position just beyond the end of the span.
   fn end(self) -> i32 {
     self.start + self.extent
   }
 
+  /// Position of the middle of the span.
   fn center(self) -> i32 {
     self.start + self.extent / 2
   }
@@ -158,7 +398,7 @@ impl AxisSpan {
 ///   if it already is).
 /// - `Center`: the distance that centers the item in the viewport.
 fn scroll_delta(
-  align: &ScrollAlign,
+  align: ScrollAlign,
   viewport: AxisSpan,
   item: AxisSpan,
 ) -> i32 {
@@ -206,7 +446,7 @@ pub fn ensure_descendant_visible(
   container: &Container,
 ) -> anyhow::Result<bool> {
   let align = workspace.config().scroll.align;
-  scroll_descendant_into_view(workspace, container, &align)
+  scroll_descendant_into_view(workspace, container, align)
 }
 
 /// Scrolls the viewport so that the given descendant is in view, per the
@@ -221,7 +461,7 @@ pub fn ensure_descendant_visible(
 pub fn scroll_descendant_into_view(
   workspace: &Workspace,
   container: &Container,
-  align: &ScrollAlign,
+  align: ScrollAlign,
 ) -> anyhow::Result<bool> {
   if !super::supports_scrolling(workspace) {
     return Ok(false);
@@ -232,8 +472,8 @@ pub fn scroll_descendant_into_view(
   };
 
   let axis = workspace.tiling_direction();
-  let viewport = AxisSpan::of_rect(&workspace.to_rect()?, &axis);
-  let item = AxisSpan::of_rect(&strip_item.to_rect()?, &axis);
+  let viewport = AxisSpan::of_rect(&workspace.to_rect()?, axis);
+  let item = AxisSpan::of_rect(&strip_item.to_rect()?, axis);
 
   let new_offset = (workspace.scroll_offset()
     + scroll_delta(align, viewport, item))
@@ -322,26 +562,23 @@ pub(super) fn child_rect(
     TilingDirection::Vertical => parent_rect.height(),
   };
 
-  let (horizontal_gap, vertical_gap) = child.inner_gaps()?;
-  let inner_gap = match scroll_axis {
-    TilingDirection::Vertical => vertical_gap,
-    TilingDirection::Horizontal => horizontal_gap,
-  };
+  let items = workspace.tiling_children().collect::<Vec<_>>();
 
-  // Offset of this child from the start of the strip (i.e. the sum of
-  // the extents and gaps of all preceding strip items).
-  let preceding_extent = child
-    .prev_siblings()
-    .filter_map(|sibling| sibling.as_tiling_container().ok())
-    .map(|sibling| item_extent(&sibling, viewport) + inner_gap)
-    .sum::<i32>();
+  let index = items
+    .iter()
+    .position(|item| item.id() == child.id())
+    .context("Container is not a strip item of the workspace.")?;
 
-  let along_extent = strip_item_extent(workspace, child, viewport);
+  let layout =
+    StripLayout::new(&items, viewport, inner_gap(workspace, child)?);
+  let span = layout.spans[index];
+
   let along_start = match scroll_axis {
     TilingDirection::Horizontal => parent_rect.x(),
     TilingDirection::Vertical => parent_rect.y(),
   } - workspace.scroll_offset()
-    + preceding_extent;
+    + span.start;
+  let along_extent = span.extent;
 
   Ok(match scroll_axis {
     TilingDirection::Horizontal => Rect::from_xy(
@@ -498,25 +735,48 @@ fn parked_rect(
 /// the range of valid viewport fractions, resets the scroll offset, and
 /// scrolls the focused descendant into view (a no-op if the focused
 /// container is not in the workspace).
+///
+/// All-or-nothing: if scrolling the focused descendant into view fails,
+/// the sizes and the scroll offset are restored.
 pub(super) fn normalize(
   workspace: &Workspace,
   state: &WmState,
 ) -> anyhow::Result<()> {
+  let children = workspace.tiling_children().collect::<Vec<_>>();
+
+  let prev_sizes = children
+    .iter()
+    .map(TilingSizeGetters::tiling_size)
+    .collect::<Vec<_>>();
+
+  let prev_offset = workspace.scroll_offset();
+
   // Sizes of strip items are fractions of the viewport. Clamp sizes
   // that were set as shares of the workspace (e.g. `1/3` with three
   // windows) into the valid range.
-  for child in workspace.tiling_children() {
+  for child in &children {
     child
       .set_tiling_size(ScrollConfig::clamp_item_size(child.tiling_size()));
   }
 
   workspace.set_scroll_offset(0);
 
-  if let Some(focused_container) = state.focused_container() {
-    ensure_descendant_visible(workspace, &focused_container)?;
+  let result = match state.focused_container() {
+    Some(focused_container) => {
+      ensure_descendant_visible(workspace, &focused_container).map(|_| ())
+    }
+    None => Ok(()),
+  };
+
+  if result.is_err() {
+    for (child, size) in children.iter().zip(prev_sizes) {
+      child.set_tiling_size(size);
+    }
+
+    workspace.set_scroll_offset(prev_offset);
   }
 
-  Ok(())
+  result
 }
 
 /// Where to insert a new window in a scrolling workspace.
@@ -527,7 +787,7 @@ pub(super) fn normalize(
 /// `insert_position` scroll config.
 ///
 /// Returns tuple of (parent container, insertion index).
-pub(super) fn insertion_target(
+fn insertion_target(
   window_state: &WindowState,
   focused_container: &Container,
   focused_workspace: &Workspace,
@@ -587,10 +847,10 @@ fn focused_strip_item_index(
 /// of the strip if the target workspace has no tiling windows). Columns
 /// are never entered, so the window always becomes a strip item of its
 /// own.
-pub(super) fn insert_window_into_workspace(
-  window: &crate::models::WindowContainer,
+fn insert_window_into_workspace(
+  window: &WindowContainer,
   target_workspace: &Workspace,
-  insertion_sibling: Option<crate::models::WindowContainer>,
+  insertion_sibling: Option<WindowContainer>,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
   if window.is_tiling_window() {
@@ -622,7 +882,7 @@ pub(super) fn insert_window_into_workspace(
 /// moving cross-axis moves it to the workspace (or monitor) in that
 /// direction. The workspace's tiling direction (i.e. its scroll axis)
 /// is never inverted.
-pub(super) fn move_child_in_direction(
+fn move_child_in_direction(
   window: &TilingWindow,
   workspace: &Workspace,
   direction: &Direction,
@@ -660,10 +920,7 @@ pub(super) fn move_child_in_direction(
 ///
 /// Strip items are sized as a fraction of the viewport, independent of
 /// their siblings.
-pub(super) fn resize_item(
-  container_to_resize: &TilingContainer,
-  target_size: f32,
-) {
+fn resize_item(container_to_resize: &TilingContainer, target_size: f32) {
   container_to_resize
     .set_tiling_size(ScrollConfig::clamp_item_size(target_size));
 }
@@ -681,9 +938,7 @@ pub(super) fn resize_item(
 /// Returns `1.0` when no rescale should be applied: when the container
 /// already is a strip item, or when it is not a descendant of a
 /// scrolling workspace.
-pub(super) fn rescale_factor_for_move(
-  container_to_move: &Container,
-) -> f32 {
+fn rescale_factor_for_move(container_to_move: &Container) -> f32 {
   // Get the top-level strip item containing the container (i.e. its
   // ancestor that is a direct child of a scrolling workspace). This can
   // be the container itself.
@@ -914,7 +1169,7 @@ mod tests {
 
     let delta = |start, extent| {
       scroll_delta(
-        &ScrollAlign::Minimal,
+        ScrollAlign::Minimal,
         viewport,
         AxisSpan { start, extent },
       )
@@ -937,7 +1192,7 @@ mod tests {
 
     let delta = |start, extent| {
       scroll_delta(
-        &ScrollAlign::Center,
+        ScrollAlign::Center,
         viewport,
         AxisSpan { start, extent },
       )
@@ -946,5 +1201,95 @@ mod tests {
     assert_eq!(delta(400, 400), 0);
     assert_eq!(delta(900, 400), 500);
     assert_eq!(delta(-300, 400), -700);
+  }
+
+  #[test]
+  fn lays_out_strip_items_back_to_back() {
+    let gaps_config = GapsConfig {
+      inner_gap: wm_platform::LengthValue::from_px(10),
+      ..GapsConfig::default()
+    };
+
+    let (workspace, windows) = mock_scrolling_workspace(
+      TilingDirection::Horizontal,
+      4,
+      0.3,
+      &gaps_config,
+      ScrollConfig::default(),
+    );
+
+    // Uneven sizes, so that rounding differs per item.
+    for (window, size) in windows.iter().zip([0.3, 0.55, 0.7, 0.123]) {
+      window.set_tiling_size(size);
+    }
+
+    let viewport = viewport_extent(&workspace).unwrap();
+    let gap = inner_gap(&workspace, &windows[0].clone().into()).unwrap();
+    assert!(gap > 0);
+
+    // The strip is the sum of the items' rounded extents and the gaps.
+    let extents = windows
+      .iter()
+      .map(|window| item_extent(&window.clone().into(), viewport))
+      .collect::<Vec<_>>();
+
+    let gap_count = i32::try_from(extents.len() - 1).unwrap();
+    let expected_extent = extents.iter().sum::<i32>() + gap * gap_count;
+
+    assert_eq!(strip_extent(&workspace).unwrap(), expected_extent);
+
+    // Each item starts where the previous one ends, shifted by the scroll
+    // offset.
+    workspace.set_scroll_offset(100);
+    let viewport_rect = workspace.to_rect().unwrap();
+    let mut expected_start = viewport_rect.x() - 100;
+
+    for (window, extent) in windows.iter().zip(&extents) {
+      let rect = window.to_rect().unwrap();
+
+      assert_eq!(rect.x(), expected_start);
+      assert_eq!(rect.width(), *extent);
+      assert_eq!(rect.height(), viewport_rect.height());
+
+      expected_start += extent + gap;
+    }
+  }
+
+  #[test]
+  fn lone_strip_item_fills_the_viewport() {
+    let (workspace, windows) = mock_scrolling_workspace(
+      TilingDirection::Vertical,
+      1,
+      0.4,
+      &GapsConfig::default(),
+      ScrollConfig::default(),
+    );
+
+    let viewport = viewport_extent(&workspace).unwrap();
+
+    assert_eq!(strip_extent(&workspace).unwrap(), viewport);
+    assert_eq!(max_scroll_offset(&workspace).unwrap(), 0);
+    assert_eq!(windows[0].to_rect().unwrap().height(), viewport);
+    // The stored size applies again once there are more items.
+    assert!((windows[0].tiling_size() - 0.4).abs() < f32::EPSILON);
+  }
+
+  #[test]
+  fn empty_strip_has_no_extent() {
+    let (workspace, windows) = mock_scrolling_workspace(
+      TilingDirection::Horizontal,
+      1,
+      0.4,
+      &GapsConfig::default(),
+      ScrollConfig::default(),
+    );
+
+    crate::commands::container::detach_container(
+      windows[0].clone().into(),
+    )
+    .unwrap();
+
+    assert_eq!(strip_extent(&workspace).unwrap(), 0);
+    assert_eq!(max_scroll_offset(&workspace).unwrap(), 0);
   }
 }

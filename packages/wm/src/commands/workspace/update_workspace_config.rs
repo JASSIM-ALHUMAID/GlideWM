@@ -118,8 +118,7 @@ mod tests {
 
     // The updated config is kept as a session override, so that the
     // update survives the workspace being destroyed while empty.
-    let override_config =
-      state.workspace_config_overrides.get("1").unwrap();
+    let override_config = state.workspace_config_override("1").unwrap();
 
     assert_eq!(override_config.display_name, Some("renamed".to_string()));
   }
@@ -146,7 +145,7 @@ mod tests {
 
     // The override follows the workspace to its new name, and the
     // freed-up name no longer has one.
-    assert!(!state.workspace_config_overrides.contains_key("1"));
-    assert!(state.workspace_config_overrides.contains_key("2"));
+    assert!(state.workspace_config_override("1").is_none());
+    assert!(state.workspace_config_override("2").is_some());
   }
 }

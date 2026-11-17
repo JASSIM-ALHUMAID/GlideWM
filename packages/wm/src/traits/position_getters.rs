@@ -38,7 +38,7 @@ macro_rules! impl_position_getters_as_resizable {
         // Otherwise, tiling containers share the space of their parent.
         $crate::layouts::tiling::shared_child_rect(
           &self.as_tiling_container()?,
-          &parent.tiling_direction(),
+          parent.tiling_direction(),
           &parent_rect,
         )
       }

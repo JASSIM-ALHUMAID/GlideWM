@@ -21,15 +21,16 @@
 
 use anyhow::Context;
 use wm_common::{
-  BspAutomaticScheme, GapsConfig, TilingDirection, VecDequeExt,
-  WindowState,
+  BspAutomaticScheme, GapsConfig, LayoutSwitchBehavior, TilingDirection,
+  VecDequeExt, WindowState, WorkspaceLayout,
 };
 use wm_platform::Rect;
 
+use super::{tiling, InsertionPlan, LayoutBehavior, SplitChildFlattening};
 use crate::{
   commands::container::{
     attach_container, flatten_split_container, move_container_within_tree,
-    wrap_in_split_container,
+    unlink_container,
   },
   models::{
     Container, SplitContainer, TilingContainer, WindowContainer, Workspace,
@@ -40,6 +41,59 @@ use crate::{
   },
   wm_state::WmState,
 };
+
+/// The binary space partitioning layout.
+///
+/// Sizes children like the tiling layout (see [`LayoutBehavior`]'s
+/// defaults); the binary tree structure is what sets it apart.
+pub(super) struct BspLayout;
+
+impl LayoutBehavior for BspLayout {
+  fn split_child_flattening(&self) -> SplitChildFlattening {
+    SplitChildFlattening::PreserveBinarySplits
+  }
+
+  fn insertion_target(
+    &self,
+    window_state: &WindowState,
+    focused_container: &Container,
+    workspace: &Workspace,
+  ) -> anyhow::Result<InsertionPlan> {
+    insertion_target(window_state, focused_container, workspace)
+  }
+
+  fn insert_window_into_workspace(
+    &self,
+    window: &WindowContainer,
+    target_workspace: &Workspace,
+    insertion_sibling: Option<WindowContainer>,
+    state: &mut WmState,
+  ) -> anyhow::Result<()> {
+    insert_window_into_workspace(
+      window,
+      target_workspace,
+      insertion_sibling,
+      state,
+    )
+  }
+
+  fn on_layout_activated(
+    &self,
+    workspace: &Workspace,
+    _prev_layout: &WorkspaceLayout,
+    behavior: LayoutSwitchBehavior,
+    _state: &WmState,
+  ) -> anyhow::Result<()> {
+    if behavior == LayoutSwitchBehavior::Reflow {
+      rebuild_tree(workspace)
+    } else {
+      // The BSP layout positions its tree like the tiling layout, so the
+      // existing children must fill the viewport.
+      tiling::normalize_sizes(workspace);
+      Ok(())
+    }
+  }
+}
 
 /// Gets where to insert a new window in the container tree.
 ///
@@ -52,11 +106,11 @@ use crate::{
 ///      tiling window instead.
 ///   3. If no tiling windows exist, append to the workspace.
 /// - For non-tiling windows: Always append to the workspace.
-pub(super) fn insertion_target(
+fn insertion_target(
   window_state: &WindowState,
   focused_container: &Container,
   focused_workspace: &Workspace,
-) -> anyhow::Result<(Container, usize)> {
+) -> anyhow::Result<InsertionPlan> {
   if *window_state == WindowState::Tiling {
     let sibling = match focused_container {
       Container::TilingWindow(_) => Some(focused_container.clone()),
@@ -66,17 +120,14 @@ pub(super) fn insertion_target(
     };
 
     if let Some(sibling) = sibling {
-      let split = split_for_insertion(&sibling, focused_workspace)?;
-      let target_index = split.child_count();
-
-      return Ok((split.into(), target_index));
+      return split_plan(&sibling, focused_workspace);
     }
   }
 
-  Ok((
-    focused_workspace.clone().into(),
-    focused_workspace.child_count(),
-  ))
+  Ok(InsertionPlan::Child {
+    parent: focused_workspace.clone().into(),
+    index: focused_workspace.child_count(),
+  })
 }
 
 /// Inserts a window into the target workspace as part of moving it
@@ -86,59 +137,51 @@ pub(super) fn insertion_target(
 /// insertion sibling is wrapped in a new split container, and the window
 /// takes the other half of its space. Windows with no insertion sibling
 /// are appended to the workspace.
-pub(super) fn insert_window_into_workspace(
+fn insert_window_into_workspace(
   window: &WindowContainer,
   target_workspace: &Workspace,
   insertion_sibling: Option<WindowContainer>,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
-  if window.is_tiling_window() {
-    if let Some(insertion_sibling) = insertion_sibling {
-      let split =
-        split_for_insertion(&insertion_sibling.into(), target_workspace)?;
-
-      let target_index = split.child_count();
-
-      return move_container_within_tree(
-        &window.clone().into(),
-        &split.into(),
-        target_index,
-        state,
-      );
+  let plan = match insertion_sibling {
+    Some(insertion_sibling) if window.is_tiling_window() => {
+      split_plan(&insertion_sibling.into(), target_workspace)?
     }
-  }
+    _ => InsertionPlan::Child {
+      parent: target_workspace.clone().into(),
+      index: target_workspace.child_count(),
+    },
+  };
 
-  move_container_within_tree(
-    &window.clone().into(),
-    &target_workspace.clone().into(),
-    target_workspace.child_count(),
-    state,
-  )
+  plan.insert_with(|parent, index| {
+    move_container_within_tree(
+      &window.clone().into(),
+      parent,
+      index,
+      state,
+    )
+  })
 }
 
-/// Wraps `sibling` in a new split container, inserted at the sibling's
-/// position, and returns the new split.
+/// Plans wrapping `sibling` in a new split container, inserted at the
+/// sibling's position, and inserting next to it.
 ///
 /// The split's tiling direction is chosen per the workspace's configured
-/// automatic scheme.
-pub(super) fn split_for_insertion(
+/// automatic scheme. The tree is not changed until the plan is carried
+/// out.
+pub(super) fn split_plan(
   sibling: &Container,
   workspace: &Workspace,
-) -> anyhow::Result<SplitContainer> {
-  let parent = sibling.parent().context("No parent.")?;
-  let tiling_sibling = sibling.as_tiling_container()?;
-  let tiling_direction = insertion_direction(sibling, workspace)?;
+) -> anyhow::Result<InsertionPlan> {
+  // Fail now, instead of when the plan is carried out.
+  sibling.parent().context("No parent.")?;
+  sibling.as_tiling_container()?;
 
-  let split =
-    SplitContainer::new(tiling_direction, workspace.gaps_config());
-
-  wrap_in_split_container(
-    &split,
-    &parent,
-    std::slice::from_ref(&tiling_sibling),
-  )?;
-
-  Ok(split)
+  Ok(InsertionPlan::WrapSibling {
+    sibling: sibling.clone(),
+    workspace: workspace.clone(),
+    direction: insertion_direction(sibling, workspace)?,
+  })
 }
 
 /// Tiling direction of the split that wraps `sibling` on insertion.
@@ -194,6 +237,12 @@ pub(super) fn longest_side_direction(rect: &Rect) -> TilingDirection {
 /// rebuild becomes a leaf of the new tree: windows stay windows, and
 /// nested subtrees keep their internal structure. Sizes are reset so
 /// that every split divides its space evenly between its two children.
+///
+/// All-or-nothing: everything that can fail (the workspace's rect) is
+/// resolved before the tree is touched, so an error leaves the workspace
+/// as it was. Once the children are unlinked, the remaining steps only
+/// attach detached containers to freshly created splits, which can't fail
+/// for a consistent tree.
 pub(super) fn rebuild_tree(workspace: &Workspace) -> anyhow::Result<()> {
   let children = workspace.tiling_children().collect::<Vec<_>>();
 
@@ -207,35 +256,30 @@ pub(super) fn rebuild_tree(workspace: &Workspace) -> anyhow::Result<()> {
     return Ok(());
   }
 
+  let rect = workspace.to_rect()?;
+  let base_direction = workspace.tiling_direction();
+  let automatic_scheme = workspace.config().bsp.automatic_scheme;
+  let gaps_config = workspace.gaps_config();
+
   // The leaf that is first in focus order (where focus falls back to in
   // this workspace). Captured before detaching: the rebuilt tree's focus
   // order would otherwise start out in attach order.
   let focus_target = workspace.descendant_focus_order().next();
 
-  // Detach the children from the workspace without redistributing the
-  // freed up space; the tree is built from scratch below.
-  let child_ids =
-    children.iter().map(CommonGetters::id).collect::<Vec<_>>();
-
-  workspace
-    .borrow_children_mut()
-    .retain(|child| !child_ids.contains(&child.id()));
-
-  workspace
-    .borrow_child_focus_order_mut()
-    .retain(|id| !child_ids.contains(id));
-
+  // Take the children out of the workspace without redistributing the
+  // freed up space (or flattening anything); the tree is built from
+  // scratch below, and every size is assigned there.
   for child in &children {
-    *child.borrow_parent_mut() = None;
+    unlink_container(&child.clone().into())?;
   }
 
   let tree = build_balanced_tree(
     children,
-    &workspace.to_rect()?,
-    &workspace.tiling_direction(),
+    &rect,
+    base_direction,
     0,
-    &workspace.config().bsp.automatic_scheme,
-    &workspace.gaps_config(),
+    automatic_scheme,
+    &gaps_config,
   )?;
 
   attach_container(&tree.clone().into(), &workspace.clone().into(), None)?;
@@ -289,9 +333,9 @@ fn promote_focus_order(focus_target: &Container, workspace: &Workspace) {
 fn build_balanced_tree(
   items: Vec<TilingContainer>,
   rect: &Rect,
-  base_direction: &TilingDirection,
+  base_direction: TilingDirection,
   depth: usize,
-  automatic_scheme: &BspAutomaticScheme,
+  automatic_scheme: BspAutomaticScheme,
   gaps_config: &GapsConfig,
 ) -> anyhow::Result<TilingContainer> {
   if items.len() == 1 {
@@ -308,14 +352,14 @@ fn build_balanced_tree(
     BspAutomaticScheme::LongestSide => longest_side_direction(rect),
     BspAutomaticScheme::Alternate => {
       if depth % 2 == 0 {
-        *base_direction
+        base_direction
       } else {
         base_direction.inverse()
       }
     }
   };
 
-  let (left_rect, right_rect) = split_rect(rect, &tiling_direction);
+  let (left_rect, right_rect) = split_rect(rect, tiling_direction);
 
   let left_child = build_balanced_tree(
     items,
@@ -359,7 +403,7 @@ fn build_balanced_tree(
 /// directions.
 fn split_rect(
   rect: &Rect,
-  tiling_direction: &TilingDirection,
+  tiling_direction: TilingDirection,
 ) -> (Rect, Rect) {
   match tiling_direction {
     TilingDirection::Horizontal => {
@@ -411,13 +455,33 @@ pub(super) fn collapse_root_split(
 
 #[cfg(test)]
 mod tests {
-  use wm_common::{BspConfig, WorkspaceLayout};
+  use wm_common::{BspConfig, LayoutSwitchBehavior, WorkspaceLayout};
 
   use super::*;
   use crate::{
     commands::container::{attach_container, set_focused_descendant},
-    models::{Monitor, SplitContainer, TilingWindow},
+    models::{Monitor, SplitContainer, TilingWindow, TopLevel},
   };
+
+  /// Switches the layout of the workspace like the `set-layout` command.
+  fn switch_layout(
+    workspace: &Workspace,
+    layout: WorkspaceLayout,
+    behavior: LayoutSwitchBehavior,
+    state: &WmState,
+  ) {
+    let mut config = workspace.config();
+    config.layout = layout;
+
+    crate::layouts::apply_workspace_config(
+      workspace,
+      &config,
+      behavior,
+      crate::layouts::ScrollAxisPolicy::KeepCurrent,
+      state,
+    )
+    .unwrap();
+  }
 
   /// Creates a `WmState` with a displayed BSP workspace containing
   /// `window_count` tiling windows. The window at `focused_index` is
@@ -470,7 +534,8 @@ mod tests {
 
     let (parent, index) =
       crate::layouts::insertion_target(&WindowState::Tiling, &state)
-        .unwrap();
+        .unwrap()
+        .materialized();
 
     assert_eq!(parent.id(), workspace.id());
     assert_eq!(index, 0);
@@ -483,7 +548,8 @@ mod tests {
 
     let (parent, index) =
       crate::layouts::insertion_target(&WindowState::Tiling, &state)
-        .unwrap();
+        .unwrap()
+        .materialized();
 
     // The focused window was wrapped in a new split container at its
     // position, and the new window is inserted after it.
@@ -551,7 +617,8 @@ mod tests {
 
     let (parent, _index) =
       crate::layouts::insertion_target(&WindowState::Tiling, &state)
-        .unwrap();
+        .unwrap()
+        .materialized();
 
     // The focused window (the right 80% of the viewport) is wider than
     // tall: it is split into side-by-side halves.
@@ -570,7 +637,8 @@ mod tests {
 
     let (parent, _index) =
       crate::layouts::insertion_target(&WindowState::Tiling, &state)
-        .unwrap();
+        .unwrap()
+        .materialized();
 
     assert_eq!(
       parent.as_split().unwrap().tiling_direction(),
@@ -622,7 +690,8 @@ mod tests {
 
     let (parent, _index) =
       crate::layouts::insertion_target(&WindowState::Tiling, &state)
-        .unwrap();
+        .unwrap()
+        .materialized();
 
     // The focused window's parent is split horizontally, so the new
     // split stacks its children vertically.
@@ -661,14 +730,12 @@ mod tests {
     )
     .unwrap();
 
-    crate::layouts::on_layout_changed(
+    switch_layout(
       &workspace,
-      &WorkspaceLayout::Scrolling,
-      &WorkspaceLayout::Bsp,
-      wm_common::LayoutSwitchBehavior::Reflow,
+      WorkspaceLayout::Bsp,
+      LayoutSwitchBehavior::Reflow,
       &state,
-    )
-    .unwrap();
+    );
 
     // The three windows form a balanced tree within the (wider than
     // tall) mock viewport: a horizontal split of a vertical split with
@@ -719,6 +786,83 @@ mod tests {
   }
 
   #[test]
+  fn failed_rebuild_keeps_the_tree() {
+    // A workspace that isn't attached to a monitor has no bounds to build
+    // the tree for.
+    let workspace = Workspace::mock().layout(WorkspaceLayout::Bsp).call();
+
+    let windows = (0..3)
+      .map(|_| TilingWindow::mock().call())
+      .collect::<Vec<_>>();
+
+    for window in &windows {
+      attach_container(
+        &window.clone().into(),
+        &workspace.clone().into(),
+        None,
+      )
+      .unwrap();
+    }
+
+    let focus_order = workspace
+      .descendant_focus_order()
+      .map(|container| container.id())
+      .collect::<Vec<_>>();
+
+    assert!(rebuild_tree(&workspace).is_err());
+
+    // No window was lost from the workspace, and nothing else changed.
+    let ids = workspace
+      .children()
+      .iter()
+      .map(CommonGetters::id)
+      .collect::<Vec<_>>();
+
+    assert_eq!(
+      ids,
+      windows.iter().map(CommonGetters::id).collect::<Vec<_>>()
+    );
+
+    for window in &windows {
+      assert_eq!(window.parent().unwrap().id(), workspace.id());
+      assert!((window.tiling_size() - 1. / 3.).abs() < 0.001);
+    }
+
+    assert_eq!(
+      workspace
+        .descendant_focus_order()
+        .map(|container| container.id())
+        .collect::<Vec<_>>(),
+      focus_order
+    );
+  }
+
+  #[test]
+  fn planning_an_insertion_does_not_wrap_the_sibling() {
+    let (state, workspace, windows) =
+      mock_bsp_state(1, 0, BspAutomaticScheme::LongestSide);
+
+    let plan =
+      crate::layouts::insertion_target(&WindowState::Tiling, &state)
+        .unwrap();
+
+    // The split is part of the plan, but isn't created by asking for it.
+    assert!(matches!(plan, InsertionPlan::WrapSibling { .. }));
+    assert_eq!(workspace.children()[0].id(), windows[0].id());
+
+    // A failure while inserting unwraps the sibling again.
+    let result = plan.insert_with(|parent, _index| {
+      assert!(parent.as_split().is_some());
+      anyhow::bail!("Failed to attach the window.")
+    });
+
+    assert!(result.is_err());
+    assert_eq!(workspace.child_count(), 1);
+    assert_eq!(workspace.children()[0].id(), windows[0].id());
+    assert!((windows[0].tiling_size() - 1.0).abs() < f32::EPSILON);
+  }
+
+  #[test]
   fn rebuild_preserves_focus_order() {
     let (state, workspace, windows) =
       mock_bsp_state(2, 1, BspAutomaticScheme::LongestSide);
@@ -763,23 +907,19 @@ mod tests {
     )
     .unwrap();
 
-    crate::layouts::on_layout_changed(
+    switch_layout(
       &workspace,
-      &WorkspaceLayout::Scrolling,
-      &WorkspaceLayout::Bsp,
-      wm_common::LayoutSwitchBehavior::Reflow,
+      WorkspaceLayout::Bsp,
+      LayoutSwitchBehavior::Reflow,
       &state,
-    )
-    .unwrap();
+    );
 
-    crate::layouts::on_layout_changed(
+    switch_layout(
       &workspace,
-      &WorkspaceLayout::Bsp,
-      &WorkspaceLayout::Scrolling,
-      wm_common::LayoutSwitchBehavior::Reflow,
+      WorkspaceLayout::Scrolling,
+      LayoutSwitchBehavior::Reflow,
       &state,
-    )
-    .unwrap();
+    );
 
     // The root split was dissolved: the strip is the nested split of the
     // first two windows (half the viewport) followed by the third.
@@ -886,21 +1026,19 @@ mod tests {
   fn keeps_arrangement_when_switching_to_bsp() {
     let (workspace, windows, state) = mock_overflowing_strip();
 
-    crate::layouts::on_layout_changed(
+    switch_layout(
       &workspace,
-      &WorkspaceLayout::Scrolling,
-      &WorkspaceLayout::Bsp,
-      wm_common::LayoutSwitchBehavior::Keep,
+      WorkspaceLayout::Bsp,
+      LayoutSwitchBehavior::Keep,
       &state,
-    )
-    .unwrap();
+    );
 
     // The windows stay direct children of the workspace with their
     // sizes. The workspace keeps its strip, and windows opened afterwards
     // are arranged by the BSP layout in a layout group (see
     // `layouts::groups`).
     assert_eq!(workspace.child_count(), 3);
-    assert!(workspace.has_retained_strip());
+    assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
 
     for window in &windows {
       assert_eq!(window.parent().unwrap().id(), workspace.id());
@@ -912,23 +1050,19 @@ mod tests {
   fn keeps_bsp_tree_when_switching_to_scrolling() {
     let (workspace, _windows, state) = mock_overflowing_strip();
 
-    crate::layouts::on_layout_changed(
+    switch_layout(
       &workspace,
-      &WorkspaceLayout::Scrolling,
-      &WorkspaceLayout::Bsp,
-      wm_common::LayoutSwitchBehavior::Reflow,
+      WorkspaceLayout::Bsp,
+      LayoutSwitchBehavior::Reflow,
       &state,
-    )
-    .unwrap();
+    );
 
-    crate::layouts::on_layout_changed(
+    switch_layout(
       &workspace,
-      &WorkspaceLayout::Bsp,
-      &WorkspaceLayout::Scrolling,
-      wm_common::LayoutSwitchBehavior::Keep,
+      WorkspaceLayout::Scrolling,
+      LayoutSwitchBehavior::Keep,
       &state,
-    )
-    .unwrap();
+    );
 
     // The tree stays a single strip item that fills the viewport.
     assert_eq!(workspace.child_count(), 1);
