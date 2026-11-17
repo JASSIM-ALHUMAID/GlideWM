@@ -1,13 +1,15 @@
 use std::str::FromStr;
 
-use anyhow::bail;
 use serde::{Deserialize, Serialize};
 use wm_platform::{
   Color, CornerStyle, Key, Keybinding, LengthValue, OpacityValue,
   RectDelta,
 };
 
-use crate::{app_command::InvokeCommand, TilingDirection};
+use crate::{
+  app_command::InvokeCommand, BspConfig, BspConfigOverrides, ScrollConfig,
+  ScrollConfigOverrides,
+};
 
 /// Parsed user config.
 ///
@@ -122,7 +124,7 @@ impl RawParsedConfig {
           display_name: workspace.display_name,
           bind_to_monitor: workspace.bind_to_monitor,
           keep_alive: workspace.keep_alive,
-          layout: workspace.layout.unwrap_or(layout.default.clone()),
+          layout: workspace.layout.unwrap_or(layout.default),
           scroll,
           bsp,
           layout_switch: workspace
@@ -878,112 +880,6 @@ pub struct LayoutOverrides {
   pub bsp: BspConfigOverrides,
 }
 
-/// Partial overrides for the options of the scrolling layout.
-///
-/// Fields that aren't set inherit the value of the global layout config.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields, rename_all(serialize = "camelCase"))]
-pub struct ScrollConfigOverrides {
-  /// Axis that the strip of windows scrolls along.
-  pub axis: Option<TilingDirection>,
-
-  /// Default width of new strip items as a fraction of the viewport
-  /// width. Used while the scroll axis is horizontal.
-  pub window_width: Option<f32>,
-
-  /// Default height of new strip items as a fraction of the viewport
-  /// height. Used while the scroll axis is vertical.
-  pub window_height: Option<f32>,
-
-  /// Widths that the `cycle-preset-size` command cycles the focused
-  /// strip item through, for a horizontal scroll axis.
-  #[serde(
-    default,
-    deserialize_with = "deserialize_optional_preset_sizes"
-  )]
-  pub preset_widths: Option<Vec<f32>>,
-
-  /// Heights that the `cycle-preset-size` command cycles the focused
-  /// strip item through, for a vertical scroll axis.
-  #[serde(
-    default,
-    deserialize_with = "deserialize_optional_preset_sizes"
-  )]
-  pub preset_heights: Option<Vec<f32>>,
-
-  /// How the focused strip item is scrolled into view.
-  pub align: Option<ScrollAlign>,
-
-  /// Where new strip items are inserted.
-  pub insert_position: Option<ScrollInsertPosition>,
-
-  /// How windows that are scrolled out of the viewport are kept out of
-  /// view.
-  pub offscreen_windows: Option<OffscreenWindows>,
-}
-
-impl ScrollConfigOverrides {
-  /// Applies the overrides that are set on top of the given config.
-  #[must_use]
-  pub fn apply_to(&self, base: &ScrollConfig) -> ScrollConfig {
-    ScrollConfig {
-      axis: self.axis.unwrap_or(base.axis),
-      window_width: self.window_width.unwrap_or(base.window_width),
-      window_height: self.window_height.unwrap_or(base.window_height),
-      preset_widths: self
-        .preset_widths
-        .clone()
-        .unwrap_or_else(|| base.preset_widths.clone()),
-      preset_heights: self
-        .preset_heights
-        .clone()
-        .unwrap_or_else(|| base.preset_heights.clone()),
-      align: self.align.unwrap_or(base.align),
-      insert_position: self
-        .insert_position
-        .unwrap_or(base.insert_position),
-      offscreen_windows: self
-        .offscreen_windows
-        .unwrap_or(base.offscreen_windows),
-    }
-  }
-
-  /// Whether no overrides are set.
-  #[must_use]
-  pub fn is_empty(&self) -> bool {
-    *self == Self::default()
-  }
-}
-
-/// Partial overrides for the options of the BSP layout.
-///
-/// Fields that aren't set inherit the value of the global layout config.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields, rename_all(serialize = "camelCase"))]
-pub struct BspConfigOverrides {
-  /// How the direction of a new split is chosen when a window splits the
-  /// focused window's space.
-  pub automatic_scheme: Option<BspAutomaticScheme>,
-}
-
-impl BspConfigOverrides {
-  /// Applies the overrides that are set on top of the given config.
-  #[must_use]
-  pub fn apply_to(&self, base: &BspConfig) -> BspConfig {
-    BspConfig {
-      automatic_scheme: self
-        .automatic_scheme
-        .unwrap_or(base.automatic_scheme),
-    }
-  }
-
-  /// Whether no overrides are set.
-  #[must_use]
-  pub fn is_empty(&self) -> bool {
-    *self == Self::default()
-  }
-}
-
 /// What happens to the existing windows of a workspace when its layout
 /// is switched (via `set-layout`, `cycle-layout`, or a config reload).
 ///
@@ -1012,22 +908,63 @@ pub enum LayoutSwitchBehavior {
   Keep,
 }
 
-/// Layout that a workspace uses to arrange its tiling children.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceLayout {
+/// Declares [`WorkspaceLayout`] from a single list of variants.
+///
+/// Every variant is declared once together with its config name. The
+/// macro derives the serde name, [`WorkspaceLayout::ALL`], the parsing
+/// in [`FromStr`] and the cycle order from that list, so they can't get
+/// out of sync, and a variant can't be added without being handled by
+/// all of them.
+macro_rules! workspace_layouts {
+  (
+    $(
+      $(#[$variant_meta:meta])*
+      $variant:ident => $name:literal
+    ),+ $(,)?
+  ) => {
+    /// Layout that a workspace uses to arrange its tiling children.
+    #[derive(
+      Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq,
+      Serialize,
+    )]
+    pub enum WorkspaceLayout {
+      $(
+        $(#[$variant_meta])*
+        #[serde(rename = $name)]
+        $variant,
+      )+
+    }
+
+    impl WorkspaceLayout {
+      /// All workspace layouts, in the order that the `cycle-layout`
+      /// command cycles through them (the order of declaration).
+      pub const ALL: [Self; [$(Self::$variant),+].len()] =
+        [$(Self::$variant),+];
+
+      /// The name of the layout in the config file and in the CLI.
+      #[must_use]
+      pub const fn name(self) -> &'static str {
+        match self {
+          $(Self::$variant => $name),+
+        }
+      }
+    }
+  };
+}
+
+workspace_layouts! {
   /// Children share the viewport (existing behavior).
-  Tiling,
+  Tiling => "tiling",
 
   /// Children form a strip along the scroll axis. The viewport scrolls
   /// to keep the focused child in view.
   #[default]
-  Scrolling,
+  Scrolling => "scrolling",
 
   /// Children form a binary tree of split containers ("binary space
   /// partitioning", like bspwm). Inserting a window splits the focused
   /// window's space in half.
-  Bsp,
+  Bsp => "bsp",
 }
 
 impl FromStr for WorkspaceLayout {
@@ -1049,183 +986,22 @@ impl FromStr for WorkspaceLayout {
   /// assert_eq!(layout.unwrap(), WorkspaceLayout::Bsp);
   /// ```
   fn from_str(unparsed: &str) -> anyhow::Result<Self> {
-    match unparsed {
-      "tiling" => Ok(Self::Tiling),
-      "scrolling" => Ok(Self::Scrolling),
-      "bsp" => Ok(Self::Bsp),
-      _ => bail!("Not a valid workspace layout: {}", unparsed),
-    }
+    Self::ALL
+      .into_iter()
+      .find(|layout| layout.name() == unparsed)
+      .ok_or_else(|| {
+        anyhow::anyhow!("Not a valid workspace layout: {unparsed}")
+      })
   }
 }
 
 impl WorkspaceLayout {
-  /// All workspace layouts, in the order that the `cycle-layout`
-  /// command cycles through them.
-  ///
-  /// Keep in sync with [`WorkspaceLayout::next`].
-  pub const ALL: [Self; 3] = [Self::Tiling, Self::Scrolling, Self::Bsp];
-
   /// The next layout in the cycle, wrapping around at the end.
-  ///
-  /// The exhaustive match flags newly added layouts; new layouts must
-  /// also be added to [`WorkspaceLayout::ALL`].
   #[must_use]
-  pub fn next(&self) -> Self {
-    match self {
-      Self::Tiling => Self::Scrolling,
-      Self::Scrolling => Self::Bsp,
-      Self::Bsp => Self::Tiling,
-    }
-  }
-}
-
-/// Options for the scrolling layout.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields, rename_all(serialize = "camelCase"))]
-pub struct ScrollConfig {
-  /// Axis that the strip of windows scrolls along.
-  pub axis: TilingDirection,
-
-  /// Default width of new strip items as a fraction of the viewport
-  /// width. Used while the scroll axis is horizontal. Clamped to
-  /// `ScrollConfig::MIN_ITEM_SIZE..=1.0`.
-  pub window_width: f32,
-
-  /// Default height of new strip items as a fraction of the viewport
-  /// height. Used while the scroll axis is vertical. Clamped to
-  /// `ScrollConfig::MIN_ITEM_SIZE..=1.0`.
-  pub window_height: f32,
-
-  /// Widths (as fractions of the viewport width) that the
-  /// `cycle-preset-size` command cycles the focused strip item through
-  /// while the scroll axis is horizontal.
-  ///
-  /// Sorted, deduplicated, and clamped on deserialization. Must not be
-  /// empty.
-  #[serde(deserialize_with = "deserialize_preset_sizes")]
-  pub preset_widths: Vec<f32>,
-
-  /// Heights (as fractions of the viewport height) that the
-  /// `cycle-preset-size` command cycles the focused strip item through
-  /// while the scroll axis is vertical.
-  ///
-  /// Sorted, deduplicated, and clamped on deserialization. Must not be
-  /// empty.
-  #[serde(deserialize_with = "deserialize_preset_sizes")]
-  pub preset_heights: Vec<f32>,
-
-  /// How the focused strip item is scrolled into view.
-  pub align: ScrollAlign,
-
-  /// Where new strip items are inserted.
-  pub insert_position: ScrollInsertPosition,
-
-  /// How windows that are scrolled out of the viewport are kept out of
-  /// view.
-  pub offscreen_windows: OffscreenWindows,
-}
-
-/// How windows of a scrolling workspace that are scrolled out of the
-/// viewport are kept out of view.
-#[derive(
-  Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum OffscreenWindows {
-  /// Hidden with the configured hide method. Hidden windows aren't listed
-  /// in Alt+Tab.
-  #[default]
-  Hide,
-
-  /// Moved beyond the edges of all monitors while staying shown, so that
-  /// they remain listed in Alt+Tab and the taskbar. Focusing one (e.g.
-  /// via Alt+Tab) scrolls it into view.
-  Park,
-}
-
-impl ScrollConfig {
-  /// Minimum size of a strip item as a fraction of the viewport.
-  pub const MIN_ITEM_SIZE: f32 = 0.05;
-
-  /// Clamps a strip item size into the range of valid viewport
-  /// fractions (`MIN_ITEM_SIZE..=1.0`).
-  #[must_use]
-  pub fn clamp_item_size(size: f32) -> f32 {
-    size.clamp(Self::MIN_ITEM_SIZE, 1.0)
-  }
-
-  /// Default size of new strip items for the given scroll axis
-  /// (`window_width` for a horizontal axis, `window_height` for a
-  /// vertical axis), clamped to the range of valid viewport fractions.
-  #[must_use]
-  pub fn default_item_size(&self, axis: &TilingDirection) -> f32 {
-    Self::clamp_item_size(match axis {
-      TilingDirection::Horizontal => self.window_width,
-      TilingDirection::Vertical => self.window_height,
-    })
-  }
-
-  /// Preset sizes for the given scroll axis (`preset_widths` for a
-  /// horizontal axis, `preset_heights` for a vertical axis).
-  #[must_use]
-  pub fn preset_sizes(&self, axis: &TilingDirection) -> &[f32] {
-    match axis {
-      TilingDirection::Horizontal => &self.preset_widths,
-      TilingDirection::Vertical => &self.preset_heights,
-    }
-  }
-}
-
-impl Default for ScrollConfig {
-  fn default() -> Self {
-    ScrollConfig {
-      axis: TilingDirection::Vertical,
-      window_width: 0.7,
-      window_height: 0.7,
-      preset_widths: vec![0.3, 0.5, 0.7, 1.0],
-      preset_heights: vec![0.5, 1.0],
-      align: ScrollAlign::Center,
-      insert_position: ScrollInsertPosition::AfterFocused,
-      offscreen_windows: OffscreenWindows::Park,
-    }
-  }
-}
-
-/// Helper function for deserializing the preset sizes of the scrolling
-/// layout.
-///
-/// Sizes are clamped to the range of valid viewport fractions, then
-/// sorted and deduplicated. Returns an error for an empty list or for
-/// non-finite values.
-fn deserialize_preset_sizes<'de, D>(
-  deserializer: D,
-) -> Result<Vec<f32>, D::Error>
-where
-  D: serde::de::Deserializer<'de>,
-{
-  let sizes = Vec::<f32>::deserialize(deserializer)?;
-  normalize_preset_sizes(sizes).map_err(serde::de::Error::custom)
-}
-
-/// Helper function for deserializing optional preset sizes of the
-/// scrolling layout.
-///
-/// Sizes are clamped to the range of valid viewport fractions, then
-/// sorted and deduplicated. Returns an error for an empty list or for
-/// non-finite values.
-fn deserialize_optional_preset_sizes<'de, D>(
-  deserializer: D,
-) -> Result<Option<Vec<f32>>, D::Error>
-where
-  D: serde::de::Deserializer<'de>,
-{
-  let sizes = Option::<Vec<f32>>::deserialize(deserializer)?;
-
-  match sizes {
-    None => Ok(None),
-    Some(sizes) => normalize_preset_sizes(sizes)
-      .map(Some)
-      .map_err(serde::de::Error::custom),
+  pub fn next(self) -> Self {
+    // The discriminants follow the order of declaration, which is also
+    // the order of `ALL`.
+    Self::ALL[(self as usize + 1) % Self::ALL.len()]
   }
 }
 
@@ -1242,92 +1018,6 @@ where
   Ok(
     Option::<TilingConfig>::deserialize(deserializer)?.unwrap_or_default(),
   )
-}
-
-/// Clamps, sorts, and deduplicates preset sizes of the scrolling layout.
-fn normalize_preset_sizes(sizes: Vec<f32>) -> anyhow::Result<Vec<f32>> {
-  if sizes.is_empty() {
-    bail!("Preset sizes must contain at least one size.");
-  }
-
-  if let Some(size) = sizes.iter().find(|size| !size.is_finite()) {
-    bail!("Preset sizes must be finite numbers, got '{size}'.");
-  }
-
-  let mut sizes = sizes
-    .into_iter()
-    .map(ScrollConfig::clamp_item_size)
-    .collect::<Vec<_>>();
-
-  sizes.sort_by(f32::total_cmp);
-  sizes.dedup_by(|a, b| (*a - *b).abs() < f32::EPSILON);
-
-  Ok(sizes)
-}
-
-/// How the viewport scrolls to keep the focused strip item in view.
-#[derive(
-  Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ScrollAlign {
-  /// Scroll the least amount required to make the item fully visible.
-  #[default]
-  Minimal,
-
-  /// Center the focused item in the viewport.
-  Center,
-}
-
-/// Where new strip items are inserted in a scrolling workspace.
-#[derive(
-  Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ScrollInsertPosition {
-  /// Insert at the start of the strip (the top for a vertical scroll
-  /// axis, the left for a horizontal one).
-  Start,
-
-  /// Insert directly before the focused strip item.
-  BeforeFocused,
-
-  /// Insert directly after the focused strip item.
-  #[default]
-  AfterFocused,
-
-  /// Append to the end of the strip (the bottom for a vertical scroll
-  /// axis, the right for a horizontal one).
-  End,
-}
-
-/// Options for the BSP layout.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields, rename_all(serialize = "camelCase"))]
-pub struct BspConfig {
-  /// How the direction of a new split is chosen when a window splits
-  /// the focused window's space.
-  pub automatic_scheme: BspAutomaticScheme,
-}
-
-/// How new split directions are chosen in the BSP layout.
-///
-/// Mirrors the `automatic_scheme` setting of bspwm.
-#[derive(
-  Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum BspAutomaticScheme {
-  /// Split the longer side of the focused container's rect: a wide rect
-  /// is cut into side-by-side children, a tall rect into stacked
-  /// children.
-  #[default]
-  LongestSide,
-
-  /// Alternate the split direction with the depth of the tree: children
-  /// of a horizontal split are split vertically and vice versa. Splits
-  /// at the workspace's root level use the workspace's tiling direction.
-  Alternate,
 }
 
 /// Helper function for setting a default value for a boolean field.
@@ -1421,6 +1111,10 @@ mod tests {
   use indoc::indoc;
 
   use super::*;
+  use crate::{
+    BspAutomaticScheme, ScrollAlign, ScrollInsertPosition,
+    TilingDirection, ViewportFraction,
+  };
 
   /// Parses a config from the given YAML string.
   fn parse_config(yaml: &str) -> Result<ParsedConfig, serde_yaml::Error> {
@@ -1462,10 +1156,10 @@ mod tests {
   #[test]
   fn cycle_order_matches_all_layouts() {
     let mut cycle = Vec::new();
-    let mut layout = WorkspaceLayout::ALL[0].clone();
+    let mut layout = WorkspaceLayout::ALL[0];
 
     for _ in 0..WorkspaceLayout::ALL.len() {
-      cycle.push(layout.clone());
+      cycle.push(layout);
       layout = layout.next();
     }
 
@@ -1477,8 +1171,8 @@ mod tests {
   #[test]
   fn picks_default_item_size_by_axis() {
     let config = ScrollConfig {
-      window_width: 0.4,
-      window_height: 0.8,
+      window_width: ViewportFraction::constant(0.4),
+      window_height: ViewportFraction::constant(0.8),
       ..ScrollConfig::default()
     };
 
@@ -1490,37 +1184,24 @@ mod tests {
       (config.default_item_size(&TilingDirection::Vertical) - 0.8).abs()
         < f32::EPSILON
     );
-
-    // Out-of-range sizes are clamped into valid viewport fractions.
-    let config = ScrollConfig {
-      window_width: 2.0,
-      window_height: 0.0,
-      ..ScrollConfig::default()
-    };
-
-    assert!(
-      (config.default_item_size(&TilingDirection::Horizontal) - 1.0).abs()
-        < f32::EPSILON
-    );
-    assert!(
-      (config.default_item_size(&TilingDirection::Vertical)
-        - ScrollConfig::MIN_ITEM_SIZE)
-        .abs()
-        < f32::EPSILON
-    );
   }
 
+  /// Every workspace layout is parsed from, and serialized as, the name
+  /// that the enum declares for it.
   #[test]
-  fn normalizes_preset_sizes() {
-    let sizes = normalize_preset_sizes(vec![1.5, 0.5, 0.01, 0.5]).unwrap();
+  fn layout_names_match_serde_and_from_str() {
+    for layout in WorkspaceLayout::ALL {
+      let name = layout.name();
 
-    assert_eq!(sizes, vec![ScrollConfig::MIN_ITEM_SIZE, 0.5, 1.0]);
-  }
+      assert_eq!(WorkspaceLayout::from_str(name).unwrap(), layout);
+      assert_eq!(
+        serde_yaml::from_str::<WorkspaceLayout>(name).unwrap(),
+        layout
+      );
+      assert_eq!(serde_yaml::to_string(&layout).unwrap().trim_end(), name);
+    }
 
-  #[test]
-  fn rejects_invalid_preset_sizes() {
-    assert!(normalize_preset_sizes(vec![]).is_err());
-    assert!(normalize_preset_sizes(vec![0.5, f32::NAN]).is_err());
+    assert!(WorkspaceLayout::from_str("grid").is_err());
   }
 
   #[test]
@@ -1546,8 +1227,11 @@ mod tests {
     )
     .unwrap();
 
-    assert!((config.window_height - 0.7).abs() < f32::EPSILON);
-    assert_eq!(config.preset_widths, vec![0.25, 1.0]);
+    assert!((config.window_height.get() - 0.7).abs() < f32::EPSILON);
+    assert_eq!(
+      config.preset_widths.as_slice(),
+      [ViewportFraction::constant(0.25), ViewportFraction::FULL]
+    );
     assert_eq!(
       config.preset_heights,
       ScrollConfig::default().preset_heights
@@ -1620,7 +1304,7 @@ mod tests {
 
     let scroll = &config.workspaces[0].scroll;
 
-    assert!((scroll.window_width - 0.8).abs() < f32::EPSILON);
+    assert!((scroll.window_width.get() - 0.8).abs() < f32::EPSILON);
 
     // The other options are inherited from the global config.
     assert_eq!(scroll.align, ScrollAlign::Center);
@@ -1643,7 +1327,7 @@ mod tests {
 
     let scroll = &config.workspaces[0].scroll;
 
-    assert!((scroll.window_width - 0.8).abs() < f32::EPSILON);
+    assert!((scroll.window_width.get() - 0.8).abs() < f32::EPSILON);
     assert_eq!(scroll.align, ScrollAlign::Center);
   }
 
@@ -1662,7 +1346,7 @@ mod tests {
 
     let scroll = &config.workspaces[0].scroll;
 
-    assert!((scroll.window_width - 0.8).abs() < f32::EPSILON);
+    assert!((scroll.window_width.get() - 0.8).abs() < f32::EPSILON);
   }
 
   #[test]
@@ -1731,7 +1415,10 @@ mod tests {
       "})
     .unwrap();
 
-    assert_eq!(config.workspaces[0].scroll.preset_widths, vec![0.25, 1.0]);
+    assert_eq!(
+      config.workspaces[0].scroll.preset_widths.as_slice(),
+      [ViewportFraction::constant(0.25), ViewportFraction::FULL]
+    );
 
     // An empty list is invalid.
     assert!(parse_config(indoc! {r"

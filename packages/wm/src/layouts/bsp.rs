@@ -80,7 +80,7 @@ impl LayoutBehavior for BspLayout {
   fn on_layout_activated(
     &self,
     workspace: &Workspace,
-    _prev_layout: &WorkspaceLayout,
+    _prev_layout: WorkspaceLayout,
     behavior: LayoutSwitchBehavior,
     _state: &WmState,
   ) -> anyhow::Result<()> {
@@ -530,7 +530,7 @@ mod tests {
   #[test]
   fn appends_when_no_tiling_window() {
     let (state, workspace, _windows) =
-      mock_bsp_state(0, 0, BspAutomaticScheme::default());
+      mock_bsp_state(0, 0, BspConfig::default().automatic_scheme);
 
     let (parent, index) =
       crate::layouts::insertion_target(&WindowState::Tiling, &state)

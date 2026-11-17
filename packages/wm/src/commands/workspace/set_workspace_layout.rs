@@ -32,18 +32,18 @@ use crate::{
 /// config exposed over IPC.
 pub fn set_workspace_layout(
   workspace: &Workspace,
-  layout: &WorkspaceLayout,
+  layout: WorkspaceLayout,
   behavior: LayoutSwitchBehavior,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
   let prev_layout = workspace.config().layout;
 
-  if prev_layout == *layout {
+  if prev_layout == layout {
     return Ok(());
   }
 
   let mut updated_config = workspace.config();
-  updated_config.layout = layout.clone();
+  updated_config.layout = layout;
 
   layouts::apply_workspace_config(
     workspace,
@@ -68,7 +68,9 @@ pub fn set_workspace_layout(
 
 #[cfg(test)]
 mod tests {
-  use wm_common::{GapsConfig, ScrollConfig, TilingDirection};
+  use wm_common::{
+    GapsConfig, ScrollConfig, TilingDirection, ViewportFraction,
+  };
 
   use super::*;
   use crate::{
@@ -111,7 +113,7 @@ mod tests {
 
     set_workspace_layout(
       &workspace,
-      &WorkspaceLayout::Scrolling,
+      WorkspaceLayout::Scrolling,
       LayoutSwitchBehavior::Reflow,
       &mut state,
     )
@@ -168,7 +170,7 @@ mod tests {
 
     set_workspace_layout(
       &workspace,
-      &WorkspaceLayout::Scrolling,
+      WorkspaceLayout::Scrolling,
       LayoutSwitchBehavior::Reflow,
       &mut state,
     )
@@ -202,7 +204,7 @@ mod tests {
 
     set_workspace_layout(
       &workspace,
-      &WorkspaceLayout::Tiling,
+      WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Reflow,
       &mut state,
     )
@@ -236,7 +238,7 @@ mod tests {
 
     set_workspace_layout(
       &workspace,
-      &WorkspaceLayout::Tiling,
+      WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Reflow,
       &mut state,
     )
@@ -259,7 +261,7 @@ mod tests {
 
     set_workspace_layout(
       &workspace,
-      &WorkspaceLayout::Tiling,
+      WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Reflow,
       &mut state,
     )
@@ -277,14 +279,14 @@ mod tests {
     // The workspace's resolved scroll options are used for the strip
     // items that are added after the switch.
     let mut config = workspace.config();
-    config.scroll.window_width = 0.8;
+    config.scroll.window_width = ViewportFraction::constant(0.8);
     workspace.set_config(config);
 
     let mut state = WmState::mock();
 
     set_workspace_layout(
       &workspace,
-      &WorkspaceLayout::Scrolling,
+      WorkspaceLayout::Scrolling,
       LayoutSwitchBehavior::Reflow,
       &mut state,
     )
@@ -319,7 +321,7 @@ mod tests {
 
     let result = set_workspace_layout(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Reflow,
       &mut state,
     );

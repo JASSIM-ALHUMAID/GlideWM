@@ -11,8 +11,8 @@
 use anyhow::Context;
 use wm_common::{
   LayoutSwitchBehavior, OffscreenWindows, ScrollAlign, ScrollConfig,
-  ScrollInsertPosition, TilingDirection, WindowState, WorkspaceConfig,
-  WorkspaceLayout,
+  ScrollInsertPosition, TilingDirection, ViewportFraction, WindowState,
+  WorkspaceConfig, WorkspaceLayout,
 };
 use wm_platform::{Direction, Rect};
 
@@ -218,14 +218,14 @@ impl LayoutBehavior for ScrollingLayout {
   fn on_layout_activated(
     &self,
     workspace: &Workspace,
-    prev_layout: &WorkspaceLayout,
+    prev_layout: WorkspaceLayout,
     behavior: LayoutSwitchBehavior,
     state: &WmState,
   ) -> anyhow::Result<()> {
     // The BSP tree's root split holds the entire mosaic; dissolve it so
     // that its children become individual strip items.
     if behavior == LayoutSwitchBehavior::Reflow
-      && *prev_layout == WorkspaceLayout::Bsp
+      && prev_layout == WorkspaceLayout::Bsp
     {
       bsp::collapse_root_split(workspace)?;
     }
@@ -495,7 +495,7 @@ pub fn scroll_descendant_into_view(
 /// sorted in ascending order.
 pub fn next_preset(
   current: f32,
-  presets: &[f32],
+  presets: &[ViewportFraction],
   reverse: bool,
 ) -> Option<f32> {
   /// Tolerance for treating a size as equal to a preset.
@@ -505,15 +505,15 @@ pub fn next_preset(
     presets
       .iter()
       .rev()
-      .find(|preset| **preset < current - TOLERANCE)
+      .find(|preset| preset.get() < current - TOLERANCE)
       .or_else(|| presets.last())
-      .copied()
+      .map(|preset| preset.get())
   } else {
     presets
       .iter()
-      .find(|preset| **preset > current + TOLERANCE)
+      .find(|preset| preset.get() > current + TOLERANCE)
       .or_else(|| presets.first())
-      .copied()
+      .map(|preset| preset.get())
   }
 }
 
@@ -1118,8 +1118,8 @@ mod tests {
   #[test]
   fn default_item_size_follows_scroll_axis() {
     let scroll_config = ScrollConfig {
-      window_width: 0.4,
-      window_height: 0.8,
+      window_width: ViewportFraction::constant(0.4),
+      window_height: ViewportFraction::constant(0.8),
       ..ScrollConfig::default()
     };
 
@@ -1141,7 +1141,7 @@ mod tests {
 
   #[test]
   fn cycles_to_next_preset() {
-    let presets = [0.25, 0.5, 1.0];
+    let presets = [0.25, 0.5, 1.0].map(ViewportFraction::constant);
 
     assert_eq!(next_preset(0.25, &presets, false), Some(0.5));
     assert_eq!(next_preset(1.0, &presets, false), Some(0.25));

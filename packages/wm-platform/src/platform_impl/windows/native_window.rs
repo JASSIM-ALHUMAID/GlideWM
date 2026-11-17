@@ -166,6 +166,9 @@ impl NativeWindow {
   #[allow(clippy::unnecessary_wraps)]
   pub(crate) fn title(&self) -> crate::Result<String> {
     let mut text: [u16; 512] = [0; 512];
+    // SAFETY: `GetWindowTextW` writes at most `text.len()` UTF-16 units
+    // into the stack buffer `text`, which outlives the call; an invalid
+    // handle yields a zero length.
     let length = unsafe { GetWindowTextW(self.hwnd(), &mut text) };
 
     #[allow(clippy::cast_sign_loss)]
@@ -175,10 +178,14 @@ impl NativeWindow {
   /// Implements [`NativeWindow::process_name`].
   pub(crate) fn process_name(&self) -> crate::Result<String> {
     let mut process_id = 0u32;
+    // SAFETY: `process_id` is a live local, so the out-pointer is valid
+    // for the write.
     unsafe {
       GetWindowThreadProcessId(self.hwnd(), Some(&raw mut process_id));
     }
 
+    // SAFETY: `OpenProcess` takes plain values only; failure is returned
+    // as an error and propagated.
     let process_handle = unsafe {
       OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id)
     }?;
@@ -186,6 +193,10 @@ impl NativeWindow {
     let mut buffer = [0u16; 256];
     let mut length = u32::try_from(buffer.len())?;
 
+    // SAFETY: `buffer` and `length` are live locals and `length` holds
+    // the buffer's capacity in UTF-16 units, so the write stays in
+    // bounds. `process_handle` was opened above and is closed exactly
+    // once.
     unsafe {
       let query_res = QueryFullProcessImageNameW(
         process_handle,
@@ -217,6 +228,8 @@ impl NativeWindow {
   pub(crate) fn frame(&self) -> crate::Result<Rect> {
     let mut rect = RECT::default();
 
+    // SAFETY: `rect` is a live `RECT` and the size passed matches it, as
+    // `DWMWA_EXTENDED_FRAME_BOUNDS` requires.
     let dwm_res = unsafe {
       #[allow(clippy::cast_possible_truncation)]
       DwmGetWindowAttribute(
@@ -254,6 +267,8 @@ impl NativeWindow {
 
   /// Implements [`NativeWindow::is_valid`].
   pub(crate) fn is_valid(&self) -> bool {
+    // SAFETY: `IsWindow` only reads the window table; an invalid handle
+    // returns `false`.
     unsafe { IsWindow(self.hwnd()) }.as_bool()
   }
 
@@ -289,6 +304,8 @@ impl NativeWindow {
 
   /// Implements [`NativeWindow::is_visible`].
   pub(crate) fn is_visible(&self) -> crate::Result<bool> {
+    // SAFETY: `IsWindowVisible` only reads the window's state; an invalid
+    // handle returns `false`.
     let is_visible = unsafe { IsWindowVisible(self.hwnd()) }.as_bool();
 
     Ok(is_visible && !self.is_cloaked()?)
@@ -311,6 +328,8 @@ impl NativeWindow {
   /// Implements [`NativeWindow::is_maximized`].
   #[allow(clippy::unnecessary_wraps)]
   pub(crate) fn is_maximized(&self) -> crate::Result<bool> {
+    // SAFETY: `IsZoomed` only reads the window's state; an invalid handle
+    // returns `false`.
     Ok(unsafe { IsZoomed(self.hwnd()) }.as_bool())
   }
 
@@ -328,6 +347,8 @@ impl NativeWindow {
 
   /// Implements [`NativeWindow::set_frame`].
   pub(crate) fn set_frame(&self, rect: &Rect) -> crate::Result<()> {
+    // SAFETY: `SetWindowPos` takes plain values only and has no
+    // memory-safety requirements; an invalid handle makes the call fail.
     unsafe {
       SetWindowPos(
         self.hwnd(),
@@ -354,6 +375,8 @@ impl NativeWindow {
     width: i32,
     height: i32,
   ) -> crate::Result<()> {
+    // SAFETY: `SetWindowPos` takes plain values only and has no
+    // memory-safety requirements; an invalid handle makes the call fail.
     unsafe {
       SetWindowPos(
         self.hwnd(),
@@ -377,6 +400,8 @@ impl NativeWindow {
 
   /// Implements [`NativeWindow::reposition`].
   pub(crate) fn reposition(&self, x: i32, y: i32) -> crate::Result<()> {
+    // SAFETY: `SetWindowPos` takes plain values only and has no
+    // memory-safety requirements; an invalid handle makes the call fail.
     unsafe {
       SetWindowPos(
         self.hwnd(),
@@ -460,6 +485,8 @@ impl NativeWindow {
 
   /// Implements [`NativeWindow::maximize`].
   pub(crate) fn maximize(&self) -> crate::Result<()> {
+    // SAFETY: `ShowWindowAsync` has no memory-safety requirements; an
+    // invalid handle makes the call fail.
     unsafe { ShowWindowAsync(self.hwnd(), SW_MAXIMIZE).ok() }?;
     Ok(())
   }
@@ -478,12 +505,16 @@ impl NativeWindow {
 
     // Bypass restriction for setting the foreground window by sending an
     // input to our own process first.
+    // SAFETY: `input` is a live array holding one `INPUT`, and the size
+    // passed is that of `INPUT`.
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     unsafe {
       SendInput(&input, std::mem::size_of::<INPUT>() as i32)
     };
 
     // Set as the foreground window.
+    // SAFETY: `SetForegroundWindow` has no memory-safety requirements; an
+    // invalid handle makes the call fail.
     unsafe { SetForegroundWindow(self.hwnd()) }.ok()?;
 
     Ok(())
@@ -491,6 +522,8 @@ impl NativeWindow {
 
   /// Implements [`NativeWindow::close`].
   pub(crate) fn close(&self) -> crate::Result<()> {
+    // SAFETY: `SendNotifyMessageW` is given no `WPARAM`/`LPARAM` payload,
+    // so no pointers cross the call; an invalid handle makes it fail.
     unsafe { SendNotifyMessageW(self.hwnd(), WM_CLOSE, None, None) }?;
     Ok(())
   }
@@ -503,6 +536,8 @@ impl NativeWindow {
   /// Implements [`NativeWindowWindowsExt::class_name`].
   pub(crate) fn class_name(&self) -> crate::Result<String> {
     let mut buffer = [0u16; 256];
+    // SAFETY: `GetClassNameW` writes at most `buffer.len()` UTF-16 units
+    // into the live stack buffer `buffer`.
     let result = unsafe { GetClassNameW(self.hwnd(), &mut buffer) };
 
     if result == 0 {
@@ -518,6 +553,8 @@ impl NativeWindow {
   pub(crate) fn frame_with_shadows(&self) -> crate::Result<Rect> {
     let mut rect = RECT::default();
 
+    // SAFETY: `rect` is a live `RECT` local, so the out-pointer is valid
+    // for the write.
     unsafe {
       GetWindowRect(self.hwnd(), std::ptr::from_mut(&mut rect).cast())
     }?;
@@ -547,12 +584,16 @@ impl NativeWindow {
 
   /// Implements [`NativeWindowWindowsExt::has_owner_window`].
   pub(crate) fn has_owner_window(&self) -> bool {
+    // SAFETY: `GetWindow` only reads the window hierarchy; an invalid
+    // handle returns a null handle.
     unsafe { GetWindow(self.hwnd(), GW_OWNER) }.0 != 0
   }
 
   /// Implements [`NativeWindowWindowsExt::has_window_style`].
   pub(crate) fn has_window_style(&self, style: WINDOW_STYLE) -> bool {
     let current_style =
+      // SAFETY: `GetWindowLongPtrW` only reads the window's style; an
+      // invalid handle returns 0.
       unsafe { GetWindowLongPtrW(self.hwnd(), GWL_STYLE) };
 
     #[allow(clippy::cast_possible_wrap)]
@@ -566,6 +607,8 @@ impl NativeWindow {
     style: WINDOW_EX_STYLE,
   ) -> bool {
     let current_style =
+      // SAFETY: `GetWindowLongPtrW` only reads the window's style; an
+      // invalid handle returns 0.
       unsafe { GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE) };
 
     #[allow(clippy::cast_possible_wrap)]
@@ -587,6 +630,8 @@ impl NativeWindow {
       WindowZOrder::AfterWindow(window_id) => HWND(window_id.0),
     };
 
+    // SAFETY: `SetWindowPos` takes plain values only and has no
+    // memory-safety requirements; an invalid handle makes the call fail.
     unsafe {
       SetWindowPos(
         self.hwnd(),
@@ -604,12 +649,16 @@ impl NativeWindow {
 
   /// Implements [`NativeWindowWindowsExt::show`].
   pub(crate) fn show(&self) -> crate::Result<()> {
+    // SAFETY: `ShowWindowAsync` has no memory-safety requirements; an
+    // invalid handle makes the call fail.
     unsafe { ShowWindowAsync(self.hwnd(), SW_SHOWNA) }.ok()?;
     Ok(())
   }
 
   /// Implements [`NativeWindowWindowsExt::hide`].
   pub(crate) fn hide(&self) -> crate::Result<()> {
+    // SAFETY: `ShowWindowAsync` has no memory-safety requirements; an
+    // invalid handle makes the call fail.
     unsafe { ShowWindowAsync(self.hwnd(), SW_HIDE) }.ok()?;
     Ok(())
   }
@@ -621,6 +670,8 @@ impl NativeWindow {
   ) -> crate::Result<()> {
     match outer_frame {
       None => {
+        // SAFETY: `ShowWindowAsync` has no memory-safety requirements; an
+        // invalid handle makes the call fail.
         unsafe { ShowWindowAsync(self.hwnd(), SW_RESTORE) }.ok()?;
         Ok(())
       }
@@ -639,6 +690,8 @@ impl NativeWindow {
           ..Default::default()
         };
 
+        // SAFETY: `placement` is a live `WINDOWPLACEMENT` whose `length`
+        // field is set to its size, as the API requires.
         unsafe { SetWindowPlacement(self.hwnd(), &raw const placement) }?;
         Ok(())
       }
@@ -652,6 +705,9 @@ impl NativeWindow {
         let view_collection = com.application_view_collection()?;
 
         let mut view: Option<IApplicationView> = None;
+        // SAFETY: `view_collection` is a live COM interface owned by the
+        // thread's COM state, and `view` is a live local that receives
+        // the out-pointer.
         unsafe {
           view_collection.get_view_for_hwnd(self.hwnd().0, &raw mut view)
         }
@@ -664,6 +720,8 @@ impl NativeWindow {
         })?;
 
         // Ref: https://github.com/Ciantic/AltTabAccessor/issues/1#issuecomment-1426877843
+        // SAFETY: `view` is a live COM interface obtained above, and the
+        // arguments are plain integers.
         unsafe { view.set_cloak(1, if cloaked { 2 } else { 0 }) }
           .ok()
           .map_err(|_| {
@@ -682,6 +740,8 @@ impl NativeWindow {
       com_init.borrow_mut().with_retry(|com| {
         let taskbar_list = com.taskbar_list()?;
 
+        // SAFETY: `taskbar_list` is a live COM interface owned by this
+        // thread's COM state; the window handle is passed by value.
         unsafe {
           taskbar_list.MarkFullscreenWindow(self.hwnd(), fullscreen)
         }?;
@@ -701,8 +761,12 @@ impl NativeWindow {
         let taskbar_list = com.taskbar_list()?;
 
         if visible {
+          // SAFETY: `taskbar_list` is a live COM interface owned by this
+          // thread's COM state; the window handle is passed by value.
           unsafe { taskbar_list.AddTab(self.hwnd())? };
         } else {
+          // SAFETY: `taskbar_list` is a live COM interface owned by this
+          // thread's COM state; the window handle is passed by value.
           unsafe { taskbar_list.DeleteTab(self.hwnd())? };
         }
 
@@ -714,12 +778,16 @@ impl NativeWindow {
   /// Implements [`NativeWindowWindowsExt::add_window_style_ex`].
   pub(crate) fn add_window_style_ex(&self, style: WINDOW_EX_STYLE) {
     let current_style =
+      // SAFETY: `GetWindowLongPtrW` only reads the window's style; an
+      // invalid handle returns 0.
       unsafe { GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE) };
 
     #[allow(clippy::cast_possible_wrap)]
     if current_style & style.0 as isize == 0 {
       let new_style = current_style | style.0 as isize;
 
+      // SAFETY: `SetWindowLongPtrW` takes plain values only; an invalid
+      // handle makes the call fail without side effects.
       unsafe { SetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE, new_style) };
     }
   }
@@ -743,12 +811,17 @@ impl NativeWindow {
       | SWP_NOMOVE
       | SWP_NOSIZE;
 
+    // SAFETY: `SetWindowPos` takes plain values only and has no
+    // memory-safety requirements; an invalid handle makes the call fail.
     unsafe { SetWindowPos(self.hwnd(), z_order_hwnd, 0, 0, 0, 0, flags) }?;
 
     // Z-order can sometimes still be incorrect after the above call.
     let handle = self.handle;
     task::spawn(async move {
       tokio::time::sleep(Duration::from_millis(10)).await;
+      // SAFETY: `SetWindowPos` takes plain values only. The window may
+      // have been destroyed during the delay, in which case the call
+      // fails and the error is deliberately ignored.
       let _ = unsafe {
         SetWindowPos(HWND(handle), z_order_hwnd, 0, 0, 0, 0, flags)
       };
@@ -762,6 +835,8 @@ impl NativeWindow {
     &self,
     visible: bool,
   ) -> crate::Result<()> {
+    // SAFETY: `GetWindowLongPtrW` only reads the window's style; an
+    // invalid handle returns 0.
     let style = unsafe { GetWindowLongPtrW(self.hwnd(), GWL_STYLE) };
 
     #[allow(clippy::cast_possible_wrap)]
@@ -772,6 +847,8 @@ impl NativeWindow {
     };
 
     if new_style != style {
+      // SAFETY: `SetWindowLongPtrW` and `SetWindowPos` take plain values
+      // only; an invalid handle makes them fail.
       unsafe {
         SetWindowLongPtrW(self.hwnd(), GWL_STYLE, new_style);
         SetWindowPos(
@@ -807,6 +884,8 @@ impl NativeWindow {
       None => DWMWA_COLOR_NONE,
     };
 
+    // SAFETY: `bgr` is a live `u32` and the size passed matches it, as
+    // `DWMWA_BORDER_COLOR` requires.
     unsafe {
       #[allow(clippy::cast_possible_truncation)]
       DwmSetWindowAttribute(
@@ -832,6 +911,8 @@ impl NativeWindow {
       CornerStyle::SmallRounded => DWMWCP_ROUNDSMALL,
     };
 
+    // SAFETY: `corner_preference.0` is a live `i32` and the size passed
+    // matches it, as `DWMWA_WINDOW_CORNER_PREFERENCE` requires.
     unsafe {
       #[allow(clippy::cast_possible_truncation)]
       DwmSetWindowAttribute(
@@ -853,6 +934,8 @@ impl NativeWindow {
     // Make the window layered if it isn't already.
     self.add_window_style_ex(WS_EX_LAYERED);
 
+    // SAFETY: `SetLayeredWindowAttributes` takes plain values only; an
+    // invalid handle makes the call fail.
     unsafe {
       SetLayeredWindowAttributes(
         self.hwnd(),
@@ -873,6 +956,8 @@ impl NativeWindow {
     let mut alpha = u8::MAX;
     let mut flag = LAYERED_WINDOW_ATTRIBUTES_FLAGS::default();
 
+    // SAFETY: `alpha` and `flag` are live locals, so the out-pointers are
+    // valid for the writes.
     unsafe {
       GetLayeredWindowAttributes(
         self.hwnd(),
@@ -911,6 +996,8 @@ impl NativeWindow {
   fn cloak_flags(&self) -> crate::Result<u32> {
     let mut cloaked = 0u32;
 
+    // SAFETY: `cloaked` is a live `u32` and the size passed matches it,
+    // as `DWMWA_CLOAKED` requires.
     unsafe {
       #[allow(clippy::cast_possible_truncation)]
       DwmGetWindowAttribute(
@@ -951,10 +1038,15 @@ pub(crate) fn visible_windows(
     data: LPARAM,
   ) -> BOOL {
     let handles = data.0 as *mut Vec<isize>;
+    // SAFETY: `data` was created from the `Vec` borrowed in
+    // `visible_windows`, which stays alive and exclusively borrowed while
+    // `EnumWindows` runs this callback synchronously on the same thread.
     unsafe { (*handles).push(handle.0) };
     true.into()
   }
 
+  // SAFETY: The callback has the signature `EnumWindows` expects, and the
+  // pointer passed to it is valid for the whole synchronous enumeration.
   unsafe {
     EnumWindows(
       Some(visible_windows_proc),
@@ -977,6 +1069,7 @@ pub(crate) fn visible_windows(
 pub(crate) fn focused_window(
   _: &Dispatcher,
 ) -> crate::Result<crate::NativeWindow> {
+  // SAFETY: `GetForegroundWindow` has no preconditions.
   let handle = unsafe { GetForegroundWindow() };
   Ok(NativeWindow::new(handle.0).into())
 }
@@ -992,11 +1085,15 @@ pub(crate) fn window_from_point(
     y: point.y,
   };
 
+  // SAFETY: `WindowFromPoint` takes the `POINT` by value and has no other
+  // preconditions.
   let handle = unsafe { WindowFromPoint(point) };
   if handle.0 == 0 {
     return Ok(None);
   }
 
+  // SAFETY: `GetAncestor` only reads the window hierarchy; an invalid
+  // handle returns a null handle.
   let root = unsafe { GetAncestor(handle, GA_ROOT) };
   if root.0 == 0 {
     return Ok(None);
@@ -1017,6 +1114,8 @@ pub(crate) fn reset_focus(_dispatcher: &Dispatcher) -> crate::Result<()> {
 /// the wallpaper window.
 #[must_use]
 fn desktop_window() -> NativeWindow {
+  // SAFETY: `GetShellWindow` and `GetDesktopWindow` have no
+  // preconditions.
   let handle = match unsafe { GetShellWindow() } {
     HWND(0) => unsafe { GetDesktopWindow() },
     handle => handle,

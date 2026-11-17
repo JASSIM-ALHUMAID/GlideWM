@@ -156,7 +156,7 @@ fn plan_in_group(
 ) -> anyhow::Result<InsertionPlan> {
   let layout = workspace.layout();
 
-  let Some(group) = existing_group(sibling.as_ref(), workspace, &layout)
+  let Some(group) = existing_group(sibling.as_ref(), workspace, layout)
   else {
     // A group fills a whole viewport, and splits it along its longest
     // side like a freshly activated workspace.
@@ -230,10 +230,10 @@ fn plan_in_group(
 fn existing_group(
   sibling: Option<&Container>,
   workspace: &Workspace,
-  layout: &WorkspaceLayout,
+  layout: WorkspaceLayout,
 ) -> Option<SplitContainer> {
   let is_matching_group =
-    |split: &SplitContainer| split.layout_group().as_ref() == Some(layout);
+    |split: &SplitContainer| split.layout_group() == Some(layout);
 
   let sibling_group = sibling.and_then(|sibling| {
     sibling
@@ -294,7 +294,7 @@ mod tests {
 
   fn switch(
     workspace: &Workspace,
-    layout: &WorkspaceLayout,
+    layout: WorkspaceLayout,
     behavior: LayoutSwitchBehavior,
     state: &mut WmState,
   ) {
@@ -327,7 +327,7 @@ mod tests {
       let (workspace, windows, mut state) = mock_strip();
       let rects = windows.iter().map(rect_of).collect::<Vec<_>>();
 
-      switch(&workspace, &layout, LayoutSwitchBehavior::Keep, &mut state);
+      switch(&workspace, layout, LayoutSwitchBehavior::Keep, &mut state);
 
       assert_eq!(workspace.top_level(), TopLevel::RetainedStrip);
       assert_eq!(workspace.child_count(), 3);
@@ -347,7 +347,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -384,7 +384,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Tiling,
+      WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -410,7 +410,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -418,7 +418,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Tiling,
+      WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -434,7 +434,7 @@ mod tests {
     // Going back to a layout reuses the group only if it is the last one.
     switch(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -451,7 +451,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -459,7 +459,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Scrolling,
+      WorkspaceLayout::Scrolling,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -487,7 +487,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -496,7 +496,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Tiling,
+      WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Reflow,
       &mut state,
     );
@@ -517,7 +517,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -544,7 +544,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Tiling,
+      WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -572,7 +572,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -586,7 +586,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -610,7 +610,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Bsp,
+      WorkspaceLayout::Bsp,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );
@@ -645,7 +645,7 @@ mod tests {
 
     switch(
       &workspace,
-      &WorkspaceLayout::Tiling,
+      WorkspaceLayout::Tiling,
       LayoutSwitchBehavior::Keep,
       &mut state,
     );

@@ -3,6 +3,9 @@ name = "wm-platform"
 version = "0.0.0"
 edition = "2021"
 
+[lints]
+workspace = true
+
 [lib]
 path = "src/lib.rs"
 test = false
@@ -13,7 +16,6 @@ harness = false
 path = "src/test.rs"
 
 [dependencies]
-home = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -53,6 +55,7 @@ windows = { version = "0.52", features = [
 windows-interface = { version = "0.52" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+home = { workspace = true }
 objc2-core-graphics = "0.3.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [

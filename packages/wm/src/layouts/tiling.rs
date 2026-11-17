@@ -62,7 +62,7 @@ impl LayoutBehavior for TilingLayout {
   fn on_layout_activated(
     &self,
     workspace: &Workspace,
-    _prev_layout: &WorkspaceLayout,
+    _prev_layout: WorkspaceLayout,
     _behavior: LayoutSwitchBehavior,
     _state: &WmState,
   ) -> anyhow::Result<()> {

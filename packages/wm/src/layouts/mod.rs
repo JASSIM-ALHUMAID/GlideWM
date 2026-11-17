@@ -119,7 +119,7 @@ impl WindowPlacement {
 ///
 /// The `match` is exhaustive on purpose: a new layout doesn't compile
 /// until it has an implementation of [`LayoutBehavior`].
-fn behavior_of(layout: &WorkspaceLayout) -> &'static dyn LayoutBehavior {
+fn behavior_of(layout: WorkspaceLayout) -> &'static dyn LayoutBehavior {
   match layout {
     WorkspaceLayout::Tiling => &tiling::TilingLayout,
     WorkspaceLayout::Scrolling => &scrolling::ScrollingLayout,
@@ -171,7 +171,7 @@ fn layout_of_container(container: &Container) -> WorkspaceLayout {
 fn behavior_of_workspace(
   workspace: &Workspace,
 ) -> &'static dyn LayoutBehavior {
-  behavior_of(&top_level_layout(workspace))
+  behavior_of(top_level_layout(workspace))
 }
 
 /// Rect of a tiling child of the given workspace within the workspace's
@@ -215,7 +215,7 @@ pub fn on_child_attached(
   parent: &Container,
   origin: ChildOrigin,
 ) {
-  behavior_of(&layout_of_container(parent))
+  behavior_of(layout_of_container(parent))
     .on_child_attached(child, parent, origin);
 }
 
@@ -225,7 +225,7 @@ pub fn on_child_attached(
 /// the freed up space. Layouts whose children are sized independently
 /// leave the sizes untouched.
 pub fn on_child_detached(child: &TilingContainer, parent: &Container) {
-  behavior_of(&layout_of_container(parent))
+  behavior_of(layout_of_container(parent))
     .on_child_detached(child, parent);
 
   // Once the last tiling child is gone, there is no strip to retain.
@@ -254,7 +254,7 @@ pub fn resize_tiling_container(
       layout_of_container(&parent)
     });
 
-  behavior_of(&layout).resize_container(container, target_size);
+  behavior_of(layout).resize_container(container, target_size);
 }
 
 /// Gets the resize rule for a direct child of `parent`.
@@ -262,7 +262,7 @@ pub fn direct_child_resize(
   parent: &DirectionContainer,
   is_width_resize: bool,
 ) -> DirectChildResize {
-  behavior_of(&layout_of_direction_container(parent))
+  behavior_of(layout_of_direction_container(parent))
     .direct_child_resize(parent, is_width_resize)
 }
 
@@ -277,7 +277,7 @@ pub fn direct_child_resize(
 pub fn split_child_flattening(
   parent: &DirectionContainer,
 ) -> SplitChildFlattening {
-  behavior_of(&layout_of_direction_container(parent))
+  behavior_of(layout_of_direction_container(parent))
     .split_child_flattening()
 }
 
@@ -402,7 +402,7 @@ pub fn move_without_target_ancestor(
 pub fn toggle_child_direction(
   parent: &DirectionContainer,
 ) -> Option<DirectionContainer> {
-  behavior_of(&layout_of_direction_container(parent))
+  behavior_of(layout_of_direction_container(parent))
     .toggle_child_direction(parent)
 }
 
@@ -430,8 +430,7 @@ pub fn initial_tiling_direction(
   config: &WorkspaceConfig,
   monitor_rect: &Rect,
 ) -> wm_common::TilingDirection {
-  behavior_of(&config.layout)
-    .initial_tiling_direction(config, monitor_rect)
+  behavior_of(config.layout).initial_tiling_direction(config, monitor_rect)
 }
 
 /// Whether the workspace's layout supports scrolling its children into
@@ -555,7 +554,7 @@ fn adjust_to_config_change(
 ) -> anyhow::Result<()> {
   // The strip items of a retained strip keep their axis.
   let applies_scroll_axis = axis == ScrollAxisPolicy::FromConfig
-    && behavior_of(&new_config.layout).supports_scrolling()
+    && behavior_of(new_config.layout).supports_scrolling()
     && prev_top_level == TopLevel::Native;
 
   if prev_config.layout != new_config.layout {
@@ -565,8 +564,8 @@ fn adjust_to_config_change(
 
     return on_layout_changed(
       workspace,
-      &prev_config.layout,
-      &new_config.layout,
+      prev_config.layout,
+      new_config.layout,
       behavior,
       state,
     );
@@ -603,8 +602,8 @@ fn adjust_to_config_change(
 /// sizes are adjusted where the new layout requires it.
 fn on_layout_changed(
   workspace: &Workspace,
-  prev_layout: &WorkspaceLayout,
-  new_layout: &WorkspaceLayout,
+  prev_layout: WorkspaceLayout,
+  new_layout: WorkspaceLayout,
   behavior: LayoutSwitchBehavior,
   state: &WmState,
 ) -> anyhow::Result<()> {
@@ -740,12 +739,12 @@ mod tests {
 
   #[test]
   fn selects_the_rules_of_each_layout() {
-    assert!(behavior_of(&WorkspaceLayout::Scrolling).supports_scrolling());
-    assert!(!behavior_of(&WorkspaceLayout::Tiling).supports_scrolling());
-    assert!(!behavior_of(&WorkspaceLayout::Bsp).supports_scrolling());
+    assert!(behavior_of(WorkspaceLayout::Scrolling).supports_scrolling());
+    assert!(!behavior_of(WorkspaceLayout::Tiling).supports_scrolling());
+    assert!(!behavior_of(WorkspaceLayout::Bsp).supports_scrolling());
 
     assert!(matches!(
-      behavior_of(&WorkspaceLayout::Bsp).split_child_flattening(),
+      behavior_of(WorkspaceLayout::Bsp).split_child_flattening(),
       SplitChildFlattening::PreserveBinarySplits
     ));
   }

@@ -263,7 +263,7 @@ pub(super) trait LayoutBehavior {
   fn on_layout_activated(
     &self,
     workspace: &Workspace,
-    prev_layout: &WorkspaceLayout,
+    prev_layout: WorkspaceLayout,
     behavior: LayoutSwitchBehavior,
     state: &WmState,
   ) -> anyhow::Result<()>;
