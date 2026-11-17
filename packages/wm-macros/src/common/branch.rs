@@ -16,7 +16,7 @@ where
   /// appear in the tuple, and parses `Sep` in between each item. Returns
   /// all parsed items in a tuple, or the first error to occur.
   ///
-  /// Do not use this directly, use the [Ordered] type instead,
+  /// Do not use this directly, use the [`Ordered`] type instead,
   fn parse_tuple<Sep>(
     stream: syn::parse::ParseStream,
   ) -> syn::Result<Self>
@@ -138,7 +138,7 @@ impl_for_tuple!(T, U, V, W, X, Y | 0, 1, 2, 3, 4, 5);
 /// `Sep` as the separator between items.
 ///
 /// # Example
-/// Parse [syn::Ident] and [syn::LitStr] from the stream, which are
+/// Parse [`syn::Ident`] and [`syn::LitStr`] from the stream, which are
 /// separated by a comma. E.g. `some_name, "some string"`. If the order is
 /// reversed, it will fail to parse.
 /// ```ignore
@@ -180,7 +180,7 @@ where
   }
 }
 
-/// Implement [Peekable] for [Ordered] if the first item in the
+/// Implement [`Peekable`] for [`Ordered`] if the first item in the
 /// tuple is peekable, by forwarding the implementation to the first item.
 impl<T, FirstItem, Sep> crate::common::peekable::Peekable
   for Ordered<T, Sep>
@@ -217,7 +217,7 @@ where
 /// as the separator between items.
 ///
 /// # Example
-/// Parse [syn::Ident] and [syn::LitStr] from the stream in any order,
+/// Parse [`syn::Ident`] and [`syn::LitStr`] from the stream in any order,
 /// which are separated by a comma. E.g. `some_name, "some string"` or
 /// `"some string", some_name`.
 /// ```ignore
@@ -280,7 +280,7 @@ where
 /// parsing.
 ///
 /// # Example
-/// Parse [syn::Ident] if it is present, otherwise parse [syn::LitStr].
+/// Parse [`syn::Ident`] if it is present, otherwise parse [`syn::LitStr`].
 /// ```ignore
 /// type IfElseType = IfElse<syn::Ident, syn::LitStr>;
 ///
@@ -338,7 +338,7 @@ where
 /// Type wrapper to parse `T` only if it is present, otherwise returns
 /// None.
 ///
-/// To be used in combination with [Ordered] then all optional items must
+/// To be used in combination with [`Ordered`] then all optional items must
 /// be last in the tuple, and the stream must end to indicate that the
 /// optional items will not be present.
 ///
@@ -346,7 +346,7 @@ where
 /// indicate that the [Optional]s will not be present.
 ///
 /// # Example
-/// Parse [syn::Ident] if it is present, otherwise return None.
+/// Parse [`syn::Ident`] if it is present, otherwise return None.
 /// ```ignore
 /// type OptionalType = Optional<syn::Ident>;
 /// fn example(stream: syn::parse::ParseStream) -> syn::Result<OptionalType> {
@@ -364,8 +364,8 @@ where
 ///   assert!(example(other_present).is_ok_and(|opt| opt.is_none()));
 /// }
 /// ```
-/// Used in combination with [Ordered] to parse a [syn::Ident] and
-/// optionally a [syn::LitStr]:
+/// Used in combination with [`Ordered`] to parse a [`syn::Ident`] and
+/// optionally a [`syn::LitStr`]:
 /// ```ignore
 /// type OrderedOptionalType = Ordered<(syn::Ident, Optional<syn::LitStr>),
 /// syn::Token![,]>;
@@ -387,7 +387,7 @@ where
 /// }
 /// ```
 /// Used in combination with [Unordered] it can be used to parse a
-/// [syn::Ident] and optionally a [syn::LitStr] in any order:
+/// [`syn::Ident`] and optionally a [`syn::LitStr`] in any order:
 /// ```ignore
 /// type UnorderedOptionalType = Unordered<(syn::Ident, Optional<syn::LitStr>), syn::Token![,]>;
 ///

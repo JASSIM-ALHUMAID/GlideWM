@@ -21,15 +21,12 @@ pub fn sub_enum(
     Err(err) => return err.to_compile_error().into(),
   };
 
-  let enum_data = match input.data {
-    syn::Data::Enum(data) => data,
-    _ => {
-      return input
-        .ident
-        .error("This macro can only be used on enums")
-        .to_compile_error()
-        .into();
-    }
+  let syn::Data::Enum(enum_data) = input.data else {
+    return input
+      .ident
+      .error("This macro can only be used on enums")
+      .to_compile_error()
+      .into();
   };
 
   let variants = match enum_data
@@ -46,9 +43,9 @@ pub fn sub_enum(
   // stream.
   let defaults = sub_enums
     .iter()
-    .filter_map(|sub| match &sub {
+    .filter_map(|sub| match sub {
       Subenum::Defaults(attrs) => Some(attrs.clone()),
-      _ => None,
+      Subenum::Declaration(_) => None,
     })
     .reduce(|mut acc, el| {
       acc.extend(el);
@@ -74,7 +71,7 @@ pub fn sub_enum(
     }
   }
 
-  let sub_enums = combine_variants(sub_enums, variants, &defaults);
+  let sub_enums = combine_variants(sub_enums, &variants, &defaults);
 
   let sub_enum_to_main_impls = sub_enums
     .iter()
@@ -84,89 +81,10 @@ pub fn sub_enum(
     .iter()
     .map(|sub| try_from_main_to_sub_impl(&input.ident, sub));
 
-  struct SharedVariant {
-    sub_enum_a: syn::Ident,
-    sub_enum_b: syn::Ident,
-    variants: Vec<Variant>,
-  }
-
-  // Find all sub enums that have a shared variant, so we can make
-  // `TryFrom` impls between them.
-  let mut shared_variants: Vec<SharedVariant> = Vec::new();
-  for i in 0..sub_enums.len() {
-    for j in (i + 1)..sub_enums.len() {
-      let sub_enum_a = &sub_enums[i];
-      let sub_enum_b = &sub_enums[j];
-
-      for variant_a in &sub_enum_a.variants {
-        if sub_enum_b.variants.iter().any(|v| v.name == variant_a.name) {
-          if let Some(shared) = shared_variants.iter_mut().find(|sv| {
-            sv.sub_enum_a == sub_enum_a.name
-              && sv.sub_enum_b == sub_enum_b.name
-          }) {
-            shared.variants.push(variant_a.clone());
-          } else {
-            shared_variants.push(SharedVariant {
-              sub_enum_a: sub_enum_a.name.clone(),
-              sub_enum_b: sub_enum_b.name.clone(),
-              variants: vec![variant_a.clone()],
-            });
-          }
-        }
-      }
-    }
-  }
-
-  let shared_variants = shared_variants.iter().map(|shared| {
-    let a = &shared.sub_enum_a;
-    let b = &shared.sub_enum_b;
-
-    let variants_a_b = shared.variants.iter().map(|v| {
-      let var_name = &v.name;
-      quote::quote! {
-        #a::#var_name(v) => Ok(#b::#var_name(v))
-      }
-    });
-
-    let variants_b_a = shared.variants.iter().map(|v| {
-      let var_name = &v.name;
-      quote::quote! {
-        #b::#var_name(v) => Ok(#a::#var_name(v))
-      }
-    });
-
-    let eror_a_b = format!(
-      "Cannot convert this variant of sub enum `{a}` to sub enum `{b}`."
-    );
-
-    let eror_b_a = format!(
-      "Cannot convert this variant of sub enum `{b}` to sub enum `{a}`."
-    );
-
-    quote::quote! {
-      impl TryFrom<#a> for #b {
-        type Error = &'static str;
-
-        fn try_from(value: #a) -> Result<Self, Self::Error> {
-          match value {
-            #(#variants_a_b),*,
-            _ => Err(#eror_a_b),
-          }
-        }
-      }
-
-      impl TryFrom<#b> for #a {
-        type Error = &'static str;
-
-        fn try_from(value: #b) -> Result<Self, Self::Error> {
-          match value {
-            #(#variants_b_a),*,
-            _ => Err(#eror_b_a),
-          }
-        }
-      }
-    }
-  });
+  let shared_variants = find_shared_variants(&sub_enums)
+    .iter()
+    .map(try_from_shared_impl)
+    .collect::<Vec<_>>();
 
   quote::quote! {
     #(#sub_enums)*
@@ -196,7 +114,7 @@ struct Variant {
   pub contained: syn::Type,
 }
 
-impl<'a> quote::ToTokens for SubEnum<'a> {
+impl quote::ToTokens for SubEnum<'_> {
   fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
     let name = &self.name;
     let defaults = &self.defaults;
@@ -224,16 +142,16 @@ impl quote::ToTokens for Variant {
 }
 
 /// Combine the sub enum declarations with its enum variants
-fn combine_variants(
+fn combine_variants<'d>(
   sub_enums: Vec<SubenumDeclaration>,
-  variants: Vec<variant_attr::SubenumVariant>,
-  defaults: &proc_macro2::TokenStream,
-) -> Vec<SubEnum<'_>> {
+  variants: &[variant_attr::SubenumVariant],
+  defaults: &'d proc_macro2::TokenStream,
+) -> Vec<SubEnum<'d>> {
   sub_enums
     .into_iter()
     .map(|sub_enum| {
       let mut combined_variants = Vec::new();
-      for variant in &variants {
+      for variant in variants {
         if variant.enums.contains(&sub_enum.name) {
           combined_variants.push(Variant {
             name: variant.name.clone(),
@@ -302,6 +220,99 @@ fn try_from_main_to_sub_impl(
         match value {
           #(#variants),*,
           _ => Err(#error),
+        }
+      }
+    }
+  }
+}
+
+/// A pair of sub enums that have at least one variant in common.
+struct SharedVariant {
+  sub_enum_a: syn::Ident,
+  sub_enum_b: syn::Ident,
+  variants: Vec<Variant>,
+}
+
+/// Finds all pairs of sub enums that have a shared variant, so that
+/// `TryFrom` impls can be generated between them.
+fn find_shared_variants(sub_enums: &[SubEnum]) -> Vec<SharedVariant> {
+  let mut shared_variants: Vec<SharedVariant> = Vec::new();
+
+  for (i, sub_enum_a) in sub_enums.iter().enumerate() {
+    for sub_enum_b in &sub_enums[i + 1..] {
+      for variant_a in &sub_enum_a.variants {
+        if !sub_enum_b.variants.iter().any(|v| v.name == variant_a.name) {
+          continue;
+        }
+
+        if let Some(shared) = shared_variants.iter_mut().find(|sv| {
+          sv.sub_enum_a == sub_enum_a.name
+            && sv.sub_enum_b == sub_enum_b.name
+        }) {
+          shared.variants.push(variant_a.clone());
+        } else {
+          shared_variants.push(SharedVariant {
+            sub_enum_a: sub_enum_a.name.clone(),
+            sub_enum_b: sub_enum_b.name.clone(),
+            variants: vec![variant_a.clone()],
+          });
+        }
+      }
+    }
+  }
+
+  shared_variants
+}
+
+/// Create the `TryFrom` impls in both directions between two sub enums
+/// that share variants.
+fn try_from_shared_impl(
+  shared: &SharedVariant,
+) -> proc_macro2::TokenStream {
+  let a = &shared.sub_enum_a;
+  let b = &shared.sub_enum_b;
+
+  let variants_a_b = shared.variants.iter().map(|v| {
+    let var_name = &v.name;
+    quote::quote! {
+      #a::#var_name(v) => Ok(#b::#var_name(v))
+    }
+  });
+
+  let variants_b_a = shared.variants.iter().map(|v| {
+    let var_name = &v.name;
+    quote::quote! {
+      #b::#var_name(v) => Ok(#a::#var_name(v))
+    }
+  });
+
+  let error_a_b = format!(
+    "Cannot convert this variant of sub enum `{a}` to sub enum `{b}`."
+  );
+
+  let error_b_a = format!(
+    "Cannot convert this variant of sub enum `{b}` to sub enum `{a}`."
+  );
+
+  quote::quote! {
+    impl TryFrom<#a> for #b {
+      type Error = &'static str;
+
+      fn try_from(value: #a) -> Result<Self, Self::Error> {
+        match value {
+          #(#variants_a_b),*,
+          _ => Err(#error_a_b),
+        }
+      }
+    }
+
+    impl TryFrom<#b> for #a {
+      type Error = &'static str;
+
+      fn try_from(value: #b) -> Result<Self, Self::Error> {
+        match value {
+          #(#variants_b_a),*,
+          _ => Err(#error_b_a),
         }
       }
     }

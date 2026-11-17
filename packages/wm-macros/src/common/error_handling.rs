@@ -32,9 +32,9 @@ impl<E> ThenError<E> for bool {
 }
 
 /// Extension trait for any type that can be tokenized to create a
-/// [syn::Error] at its location.
+/// [`syn::Error`] at its location.
 pub trait ToError {
-  /// Create a [syn::Error] at the span of this object with the given
+  /// Create a [`syn::Error`] at the span of this object with the given
   /// message.
   ///
   /// # Example
@@ -58,15 +58,15 @@ where
 // Very likely to be used in future.
 // TODO: Remove dead code allow
 #[allow(dead_code)]
-/// Extension trait for any [syn::spanned::Spanned] type that creates a
-/// [syn::Error] at its location. Use [ToError] where possible, as it
+/// Extension trait for any [`syn::spanned::Spanned`] type that creates a
+/// [`syn::Error`] at its location. Use [`ToError`] where possible, as it
 /// creates more accurately spanned errors.
 pub trait ToSpanError {
-  /// Creates a [syn::Error] at the location of this span with the given
+  /// Creates a [`syn::Error`] at the location of this span with the given
   /// message.
   ///
-  /// If the object can be tokenized, prefer using [ToError] instead, as it
-  /// gives more accurately spanned errors.
+  /// If the object can be tokenized, prefer using [`ToError`] instead, as
+  /// it gives more accurately spanned errors.
   ///
   /// # Example
   /// ```ignore

@@ -3,6 +3,9 @@ name = "wm-watcher"
 version = "0.0.0"
 edition = "2021"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "glidewm-watcher"
 path = "src/main.rs"

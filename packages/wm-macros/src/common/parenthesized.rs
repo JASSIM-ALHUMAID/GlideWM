@@ -4,7 +4,7 @@
 /// Type wrapper for parsing content within parenthesis.
 ///
 /// # Example
-/// Parse a [syn::Ident] within parenthesis:
+/// Parse a [`syn::Ident`] within parenthesis:
 /// ```ignore
 /// type ParenthesizedIdent = wm_macros::Parenthesized<syn::Ident>;
 /// fn example(stream: syn::parse::ParseStream) -> syn::Result<ParenthesizedIdent> {
