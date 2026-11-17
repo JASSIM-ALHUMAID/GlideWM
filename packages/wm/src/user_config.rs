@@ -396,7 +396,8 @@ impl UserConfig {
 #[cfg(test)]
 mod tests {
   use wm_common::{
-    InvokeCommand, LayoutSwitchBehavior, ScrollAlign, WorkspaceLayout,
+    InvokeCommand, LayoutSwitchBehavior, LayoutsConfig, ScrollAlign,
+    WorkspaceLayout,
   };
 
   use super::*;
@@ -423,6 +424,24 @@ mod tests {
 
     // The deprecated config options aren't used by the sample config.
     assert_eq!(config.general.layout_switch, None);
+  }
+
+  /// The `layout` block of the sample config documents the built-in
+  /// defaults, so it must not drift from them.
+  #[test]
+  fn sample_config_layout_matches_built_in_defaults() {
+    let config: ParsedConfig =
+      serde_yaml::from_str(SAMPLE_CONFIG).unwrap();
+
+    // Unset, `switch_behavior` falls back to its default (`keep`), which
+    // the sample config spells out.
+    assert_eq!(
+      config.layout,
+      LayoutsConfig {
+        switch_behavior: Some(LayoutSwitchBehavior::default()),
+        ..LayoutsConfig::default()
+      }
+    );
   }
 
   /// The default config ships the preset size cycle in the resize binding

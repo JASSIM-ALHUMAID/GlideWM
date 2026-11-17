@@ -64,7 +64,7 @@ impl SplitContainer {
   /// Layout groups are direct children of a workspace that retained its
   /// strip when its layout was switched with `layout_switch: keep`.
   pub fn layout_group(&self) -> Option<WorkspaceLayout> {
-    self.0.borrow().layout_group.clone()
+    self.0.borrow().layout_group
   }
 
   /// Marks the split as a layout group arranged by `layout`, or clears

@@ -45,7 +45,7 @@ pub fn update_workspace_config(
       .bind_to_monitor
       .or(current_config.bind_to_monitor),
     keep_alive: new_config.keep_alive.unwrap_or(current_config.keep_alive),
-    layout: current_config.layout.clone(),
+    layout: current_config.layout,
     scroll: current_config.scroll.clone(),
     bsp: current_config.bsp.clone(),
     layout_switch: current_config.layout_switch,

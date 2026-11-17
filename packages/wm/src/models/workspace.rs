@@ -164,7 +164,7 @@ impl Workspace {
   /// Call sites outside of `crate::layouts` should prefer the behavior
   /// functions in `crate::layouts` over matching on this directly.
   pub fn layout(&self) -> WorkspaceLayout {
-    self.0.borrow().config.layout.clone()
+    self.0.borrow().config.layout
   }
 
   /// Current scroll offset in physical pixels along the scroll axis.

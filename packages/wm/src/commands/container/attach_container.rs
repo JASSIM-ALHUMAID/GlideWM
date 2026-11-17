@@ -86,7 +86,9 @@ fn attach_with_origin(
 
 #[cfg(test)]
 mod tests {
-  use wm_common::{GapsConfig, ScrollConfig, TilingDirection};
+  use wm_common::{
+    GapsConfig, ScrollConfig, TilingDirection, ViewportFraction,
+  };
 
   use super::*;
   use crate::{
@@ -127,7 +129,7 @@ mod tests {
   #[test]
   fn sizes_new_window_as_default_strip_item() {
     let scroll_config = ScrollConfig {
-      window_width: 0.8,
+      window_width: ViewportFraction::constant(0.8),
       ..ScrollConfig::default()
     };
 

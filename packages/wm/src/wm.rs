@@ -658,7 +658,7 @@ impl WindowManager {
 
         let behavior = workspace.config().layout_switch;
 
-        set_workspace_layout(&workspace, layout, behavior, state)
+        set_workspace_layout(&workspace, *layout, behavior, state)
       }
       InvokeCommand::CycleLayout { workspace } => {
         let workspace = target_workspace(
@@ -671,7 +671,7 @@ impl WindowManager {
 
         let behavior = workspace.config().layout_switch;
 
-        set_workspace_layout(&workspace, &new_layout, behavior, state)
+        set_workspace_layout(&workspace, new_layout, behavior, state)
       }
       InvokeCommand::SetMinimized => {
         match subject_container.as_window_container() {

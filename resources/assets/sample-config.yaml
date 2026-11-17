@@ -202,10 +202,7 @@ window_behavior:
 # Layout config shared by all workspaces. Workspaces inherit these
 # values and can override them individually.
 #
-# These are the defaults used by this fork. The built-in defaults differ
-# for `default` ('tiling'), `switch_behavior` ('reflow'), the scroll axis
-# ('horizontal'), the item sizes (0.5), `align` ('minimal'), and
-# `offscreen_windows` ('hide').
+# The values below are the built-in defaults.
 layout:
   # Layout used by workspaces that don't set their own `layout`.
   # - 'tiling': Windows share the viewport.

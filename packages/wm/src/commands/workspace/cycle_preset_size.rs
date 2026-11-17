@@ -59,7 +59,9 @@ pub fn cycle_preset_size(
 
 #[cfg(test)]
 mod tests {
-  use wm_common::{GapsConfig, ScrollConfig, TilingDirection};
+  use wm_common::{
+    GapsConfig, PresetSizes, ScrollConfig, TilingDirection,
+  };
 
   use super::*;
   use crate::{models::Workspace, test_utils::mock_scrolling_workspace};
@@ -72,6 +74,11 @@ mod tests {
     );
   }
 
+  /// Builds preset sizes from literals.
+  fn presets<const N: usize>(sizes: [f32; N]) -> PresetSizes {
+    PresetSizes::try_from(sizes.to_vec()).unwrap()
+  }
+
   #[test]
   fn cycles_through_presets_of_scroll_axis() {
     let (_workspace, windows) = mock_scrolling_workspace(
@@ -80,8 +87,8 @@ mod tests {
       0.5,
       &GapsConfig::default(),
       ScrollConfig {
-        preset_widths: vec![0.25, 0.5, 1.0],
-        preset_heights: vec![0.75],
+        preset_widths: presets([0.25, 0.5, 1.0]),
+        preset_heights: presets([0.75]),
         ..ScrollConfig::default()
       },
     );
@@ -113,8 +120,8 @@ mod tests {
       0.5,
       &GapsConfig::default(),
       ScrollConfig {
-        preset_widths: vec![0.25],
-        preset_heights: vec![0.5, 0.75],
+        preset_widths: presets([0.25]),
+        preset_heights: presets([0.5, 0.75]),
         ..ScrollConfig::default()
       },
     );
@@ -135,7 +142,7 @@ mod tests {
       0.5,
       &GapsConfig::default(),
       ScrollConfig {
-        preset_widths: vec![1.0],
+        preset_widths: presets([1.0]),
         ..ScrollConfig::default()
       },
     );
