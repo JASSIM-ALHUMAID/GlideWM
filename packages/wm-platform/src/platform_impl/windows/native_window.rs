@@ -110,7 +110,8 @@ impl MinimizeTracker {
         MinimizeAction::Post
       }
       Some(requested_at)
-        if now.saturating_duration_since(requested_at) >= MINIMIZE_GRACE =>
+        if now.saturating_duration_since(requested_at)
+          >= MINIMIZE_GRACE =>
       {
         self.requested_at = Some(now);
         MinimizeAction::Force
@@ -1165,7 +1166,8 @@ mod tests {
 
     // The forced request is pending for another grace period.
     assert_eq!(
-      tracker.next_action(start + MINIMIZE_GRACE + Duration::from_millis(1)),
+      tracker
+        .next_action(start + MINIMIZE_GRACE + Duration::from_millis(1)),
       MinimizeAction::Wait
     );
   }

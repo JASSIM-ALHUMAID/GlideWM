@@ -1810,9 +1810,12 @@ mod tests {
     // Registering again must not leave a thumbnail undrawn.
     for id in harness.worker.backend.registered.keys() {
       assert!(
-        harness.worker.backend.updates.iter().any(|(updated, _)| {
-          updated == id
-        }),
+        harness
+          .worker
+          .backend
+          .updates
+          .iter()
+          .any(|(updated, _)| { updated == id }),
         "thumbnail {id} was never drawn"
       );
     }
@@ -1830,7 +1833,11 @@ mod tests {
     let other_handle = WindowId(7);
     harness.worker.backend.frames.insert(other_handle, rect(0));
 
-    harness.send(begin(Uuid::new_v4(), StartFrame::Cover, target(500, true)));
+    harness.send(begin(
+      Uuid::new_v4(),
+      StartFrame::Cover,
+      target(500, true),
+    ));
     harness.send(WorkerCommand::Begin(BeginRequest {
       window_id: Uuid::new_v4(),
       sequence: 1,
@@ -1919,9 +1926,7 @@ mod tests {
     }));
 
     let updates = &mut harness.updates;
-    harness
-      .worker
-      .abort_all(&mut |update| updates.push(update));
+    harness.worker.abort_all(&mut |update| updates.push(update));
 
     assert_eq!(
       harness.take_updates(),

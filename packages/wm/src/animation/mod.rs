@@ -27,9 +27,9 @@
 //!   disabled, and every animation in flight is abandoned: the windows it
 //!   hid are shown again and queued for a redraw (see
 //!   `Animations::take_abandoned`).
-//! - Every animation has a deadline by which the worker must have
-//!   reported progress. Animations that miss it are abandoned the same
-//!   way (see `Animations::expire_stalled`).
+//! - Every animation has a deadline by which the worker must have reported
+//!   progress. Animations that miss it are abandoned the same way (see
+//!   `Animations::expire_stalled`).
 //!
 //! # Limitations
 //!
@@ -1764,7 +1764,8 @@ mod tests {
   }
 
   fn fake_now() -> Instant {
-    CLOCK_START.with(|start| *start) + CLOCK_ELAPSED.with(std::cell::Cell::get)
+    CLOCK_START.with(|start| *start)
+      + CLOCK_ELAPSED.with(std::cell::Cell::get)
   }
 
   fn advance_clock(duration: Duration) {
@@ -1785,7 +1786,11 @@ mod tests {
 
   /// Hides the window of a started move animation, like the worker
   /// reporting it covered does.
-  fn cover(animations: &mut Animations, window: &WindowContainer, sequence: u64) {
+  fn cover(
+    animations: &mut Animations,
+    window: &WindowContainer,
+    sequence: u64,
+  ) {
     animations.apply_update(
       AnimationUpdate::Covered {
         window_id: window.id(),
@@ -1858,27 +1863,19 @@ mod tests {
   #[test]
   fn leaves_windows_that_end_hidden_to_the_redraw_when_abandoned() {
     // Still visible underneath the thumbnail.
-    assert!(
-      !abandoned_slot(SlotPhase::Covering, true, false)
-        .must_uncloak_when_abandoned()
-    );
+    assert!(!abandoned_slot(SlotPhase::Covering, true, false)
+      .must_uncloak_when_abandoned());
 
     // Hidden, and shown at the end of the animation.
-    assert!(
-      abandoned_slot(SlotPhase::Running, true, false)
-        .must_uncloak_when_abandoned()
-    );
-    assert!(
-      abandoned_slot(SlotPhase::Running, false, true)
-        .must_uncloak_when_abandoned()
-    );
+    assert!(abandoned_slot(SlotPhase::Running, true, false)
+      .must_uncloak_when_abandoned());
+    assert!(abandoned_slot(SlotPhase::Running, false, true)
+      .must_uncloak_when_abandoned());
 
     // Hidden for good: the redraw hides it again, so it isn't shown in
     // between.
-    assert!(
-      !abandoned_slot(SlotPhase::Running, false, false)
-        .must_uncloak_when_abandoned()
-    );
+    assert!(!abandoned_slot(SlotPhase::Running, false, false)
+      .must_uncloak_when_abandoned());
   }
 
   /// A slot of a window that's hidden by its animation.

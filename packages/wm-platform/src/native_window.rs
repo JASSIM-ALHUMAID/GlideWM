@@ -581,8 +581,8 @@ impl NativeWindow {
   ///   request is remembered (shared between clones of the window):
   ///   repeated calls do nothing while it's pending, until
   ///   [`NativeWindow::is_minimized`] reports the window as minimized. If
-  ///   the window isn't minimized half a second after the request, the next
-  ///   call minimizes it directly through the system instead.
+  ///   the window isn't minimized half a second after the request, the
+  /// next   call minimizes it directly through the system instead.
   pub fn minimize(&self) -> crate::Result<()> {
     self.inner.minimize()
   }
