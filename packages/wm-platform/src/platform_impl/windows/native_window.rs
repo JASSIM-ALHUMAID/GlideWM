@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{
+  sync::{Arc, Mutex, MutexGuard, PoisonError},
+  time::{Duration, Instant},
+};
 
 use tokio::task;
 use tracing::warn;
@@ -66,17 +69,91 @@ const EXTERNAL_ANIMATION_MAX_AGE_MS: u32 = 10_000;
 /// process.
 pub(crate) const FOREGROUND_INPUT_IDENTIFIER: u32 = 6379;
 
+/// How long a requested minimize is given to take effect before it's
+/// forced.
+const MINIMIZE_GRACE: Duration = Duration::from_millis(500);
+
+/// What [`MinimizeTracker::next_action`] decides a minimize request does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MinimizeAction {
+  /// Request the minimize the way the minimize button does.
+  Post,
+
+  /// Minimize directly through the system, because the request that was
+  /// posted earlier didn't take effect in time.
+  Force,
+
+  /// A request is still pending; do nothing.
+  Wait,
+}
+
+/// Tracks the minimize that was requested for a window.
+///
+/// Posting `SC_MINIMIZE` only queues the request on the window's thread,
+/// so the window isn't minimized yet when the call returns. Callers that
+/// re-apply a window's state on every redraw would post the request again
+/// each time. The tracker makes repeated requests no-ops while the posted
+/// one is pending, and escalates to a direct minimize if it doesn't take
+/// effect within [`MINIMIZE_GRACE`] (e.g. the app swallows the command).
+#[derive(Debug, Default)]
+struct MinimizeTracker {
+  /// When the latest request was made, if one is pending.
+  requested_at: Option<std::time::Instant>,
+}
+
+impl MinimizeTracker {
+  /// Decides what a minimize request at `now` does, and records it.
+  fn next_action(&mut self, now: std::time::Instant) -> MinimizeAction {
+    match self.requested_at {
+      None => {
+        self.requested_at = Some(now);
+        MinimizeAction::Post
+      }
+      Some(requested_at)
+        if now.saturating_duration_since(requested_at) >= MINIMIZE_GRACE =>
+      {
+        self.requested_at = Some(now);
+        MinimizeAction::Force
+      }
+      Some(_) => MinimizeAction::Wait,
+    }
+  }
+
+  /// Forgets the pending request, e.g. because the window is minimized
+  /// or the request failed.
+  fn clear(&mut self) {
+    self.requested_at = None;
+  }
+}
+
 /// Platform-specific implementation of [`NativeWindow`].
 #[derive(Clone, Debug)]
 pub(crate) struct NativeWindow {
   pub(crate) handle: isize,
+
+  /// Pending minimize of the window. Shared between clones, which all
+  /// refer to the same window.
+  pending_minimize: Arc<Mutex<MinimizeTracker>>,
 }
 
 impl NativeWindow {
   /// Creates an instance of `NativeWindow`.
   #[must_use]
   pub(crate) fn new(handle: isize) -> Self {
-    Self { handle }
+    Self {
+      handle,
+      pending_minimize: Arc::default(),
+    }
+  }
+
+  /// Locks the pending minimize of the window.
+  fn minimize_tracker(&self) -> MutexGuard<'_, MinimizeTracker> {
+    // The tracker holds plain data, so it's valid even if a holder
+    // panicked.
+    self
+      .pending_minimize
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
   }
 
   /// Implements [`NativeWindow::id`].
@@ -182,6 +259,8 @@ impl NativeWindow {
 
   /// Implements [`NativeWindowWindowsExt::has_visible_style`].
   pub(crate) fn has_visible_style(&self) -> bool {
+    // SAFETY: `IsWindowVisible` only reads the window's state; an invalid
+    // handle returns `false`.
     unsafe { IsWindowVisible(self.hwnd()) }.as_bool()
   }
 
@@ -218,7 +297,15 @@ impl NativeWindow {
   /// Implements [`NativeWindow::is_minimized`].
   #[allow(clippy::unnecessary_wraps)]
   pub(crate) fn is_minimized(&self) -> crate::Result<bool> {
-    Ok(unsafe { IsIconic(self.hwnd()) }.as_bool())
+    // SAFETY: `IsIconic` only reads the window's state; an invalid handle
+    // returns `false`.
+    let is_minimized = unsafe { IsIconic(self.hwnd()) }.as_bool();
+
+    if is_minimized {
+      self.minimize_tracker().clear();
+    }
+
+    Ok(is_minimized)
   }
 
   /// Implements [`NativeWindow::is_maximized`].
@@ -313,6 +400,29 @@ impl NativeWindow {
 
   /// Implements [`NativeWindow::minimize`].
   pub(crate) fn minimize(&self) -> crate::Result<()> {
+    let action = self.minimize_tracker().next_action(Instant::now());
+
+    let result = match action {
+      MinimizeAction::Wait => return Ok(()),
+      MinimizeAction::Post => self.post_minimize(),
+      MinimizeAction::Force => self.force_minimize(),
+    };
+
+    // A failed request isn't pending, so the next call tries again.
+    if result.is_err() {
+      self.minimize_tracker().clear();
+    }
+
+    result
+  }
+
+  /// Requests the minimize the way the window's minimize button does, so
+  /// that the app (and tools hooked into it, such as minimize animations)
+  /// handle it like a minimize by the user.
+  ///
+  /// Falls back to [`Self::force_minimize`] for windows that can't be
+  /// posted to.
+  fn post_minimize(&self) -> crate::Result<()> {
     // A hung window never processes the posted message, whereas
     // `ShowWindowAsync` is carried out by the system.
     // SAFETY: `IsHungAppWindow` only reads the window's state; an invalid
@@ -320,9 +430,6 @@ impl NativeWindow {
     let is_hung = unsafe { IsHungAppWindow(self.hwnd()) }.as_bool();
 
     if !is_hung {
-      // Minimize the same way as the window's minimize button, so that
-      // the app (and tools hooked into it, such as minimize animations)
-      // handle it like a minimize by the user.
       // SAFETY: Posting a message has no memory-safety requirements; an
       // invalid handle makes the call fail.
       let posted = unsafe {
@@ -340,6 +447,13 @@ impl NativeWindow {
       }
     }
 
+    self.force_minimize()
+  }
+
+  /// Minimizes the window directly through the system.
+  fn force_minimize(&self) -> crate::Result<()> {
+    // SAFETY: `ShowWindowAsync` has no memory-safety requirements; an
+    // invalid handle makes the call fail.
     unsafe { ShowWindowAsync(self.hwnd(), SW_MINIMIZE).ok() }?;
     Ok(())
   }
@@ -909,4 +1023,65 @@ fn desktop_window() -> NativeWindow {
   };
 
   NativeWindow::new(handle.0)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn posts_first_minimize_request() {
+    let mut tracker = MinimizeTracker::default();
+
+    assert_eq!(tracker.next_action(Instant::now()), MinimizeAction::Post);
+  }
+
+  #[test]
+  fn does_not_repeat_pending_request() {
+    let mut tracker = MinimizeTracker::default();
+    let start = Instant::now();
+
+    assert_eq!(tracker.next_action(start), MinimizeAction::Post);
+    assert_eq!(
+      tracker.next_action(start + Duration::from_millis(100)),
+      MinimizeAction::Wait
+    );
+    assert_eq!(
+      tracker.next_action(start + MINIMIZE_GRACE - Duration::from_millis(1)),
+      MinimizeAction::Wait
+    );
+  }
+
+  #[test]
+  fn forces_minimize_when_request_does_not_take_effect() {
+    let mut tracker = MinimizeTracker::default();
+    let start = Instant::now();
+
+    tracker.next_action(start);
+
+    assert_eq!(
+      tracker.next_action(start + MINIMIZE_GRACE),
+      MinimizeAction::Force
+    );
+
+    // The forced request is pending for another grace period.
+    assert_eq!(
+      tracker.next_action(start + MINIMIZE_GRACE + Duration::from_millis(1)),
+      MinimizeAction::Wait
+    );
+  }
+
+  #[test]
+  fn posts_again_once_cleared() {
+    let mut tracker = MinimizeTracker::default();
+    let start = Instant::now();
+
+    tracker.next_action(start);
+    tracker.clear();
+
+    assert_eq!(
+      tracker.next_action(start + Duration::from_millis(1)),
+      MinimizeAction::Post
+    );
+  }
 }
