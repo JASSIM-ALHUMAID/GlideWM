@@ -21,3 +21,6 @@ docs/
 # vi files
 .*.swp
 .*.swo
+
+# Claude Code local state (agent worktrees, local settings).
+.claude/
