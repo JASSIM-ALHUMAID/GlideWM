@@ -17,17 +17,22 @@ use crate::{
 pub fn update_workspace_config(
   workspace: &Workspace,
   state: &mut WmState,
-  config: &UserConfig,
+  config: &mut UserConfig,
   new_config: &InvokeUpdateWorkspaceConfig,
 ) -> anyhow::Result<()> {
   let current_config = workspace.config();
 
-  // Validate the workspace name change.
-  if let Some(new_name) = &new_config.name {
-    if new_name != &current_config.name {
-      if let Some(_other_workspace) = state.workspace_by_name(new_name) {
-        anyhow::bail!("The workspace \"{}\" already exists", new_name);
-      }
+  // Check active and inactive slots before changing any session state.
+  if let Some(name) = &new_config.name {
+    if name.trim().is_empty() {
+      anyhow::bail!("A workspace name cannot be empty.");
+    }
+    if name != &current_config.name
+      && (state.workspace_by_name(name).is_some()
+        || config.workspace_config_index(name).is_some()
+        || state.workspace_config_override(name).is_some())
+    {
+      anyhow::bail!("The workspace '{name}' already exists.");
     }
   }
 
@@ -53,12 +58,13 @@ pub fn update_workspace_config(
 
   workspace.set_config(updated_config.clone());
 
-  // Keep the update as a session override, so that it survives the
-  // workspace being destroyed while empty. The previous name's override
-  // is dropped, since the freed-up name might later belong to a
-  // different workspace.
+  // Activation, ordering and next/previous navigation all read this
+  // ordered list. Keep the slot in place and leave the YAML untouched.
   if updated_config.name != current_config.name {
-    state.remove_workspace_config_override(&current_config.name);
+    if let Some(index) = config.workspace_config_index(&current_config.name) {
+      config.value.workspaces[index].name.clone_from(&updated_config.name);
+    }
+    state.record_workspace_rename(&current_config.name, &updated_config.name);
   }
   state.set_workspace_config_override(updated_config);
 
@@ -91,7 +97,7 @@ mod tests {
     update_workspace_config(
       workspace,
       state,
-      &UserConfig::mock(),
+      &mut UserConfig::mock(),
       new_config,
     )
     .unwrap();
@@ -121,6 +127,60 @@ mod tests {
     let override_config = state.workspace_config_override("1").unwrap();
 
     assert_eq!(override_config.display_name, Some("renamed".to_string()));
+  }
+
+  #[test]
+  fn reactivates_a_renamed_slot_and_restores_its_name_on_reload() {
+    use crate::{
+      commands::{
+        container::attach_container,
+        workspace::{activate_workspace, deactivate_workspace},
+      },
+      test_utils::mock_user_config,
+    };
+
+    let mut config = mock_user_config(
+      "workspaces: [{name: '1'}, {name: '2'}, {name: '3'}]",
+    );
+    let mut state = WmState::mock();
+    let workspace = Workspace::mock().name("2".to_owned()).call();
+    let monitor = Monitor::mock()
+      .workspaces(vec![Workspace::mock().call(), workspace.clone()])
+      .call();
+    attach_container(
+      &monitor.clone().into(), &state.root_container.clone().into(), None,
+    )
+    .unwrap();
+
+    let rename = |name: &str| InvokeUpdateWorkspaceConfig {
+      name: Some(name.to_owned()),
+      display_name: None,
+      bind_to_monitor: None,
+      keep_alive: None,
+    };
+    assert!(update_workspace_config(
+      &workspace, &mut state, &mut config, &rename("3"),
+    )
+    .is_err());
+    state.recent_workspace_name = Some("2".to_owned());
+    for name in ["work", "dev"] {
+      update_workspace_config(
+        &workspace, &mut state, &mut config, &rename(name),
+      )
+      .unwrap();
+    }
+    assert_eq!(config.workspace_config_index("dev"), Some(1));
+    assert_eq!(config.workspace_config_index("2"), None);
+    assert_eq!(state.recent_workspace_name.as_deref(), Some("dev"));
+    deactivate_workspace(workspace, &state).unwrap();
+    activate_workspace(Some("dev"), Some(monitor), &mut state, &config)
+      .unwrap();
+    assert!(state.workspace_by_name("dev").is_some());
+
+    state.clear_workspace_config_overrides();
+    assert!(state.workspace_by_name("2").is_some());
+    assert!(state.workspace_by_name("dev").is_none());
+    assert_eq!(state.recent_workspace_name.as_deref(), Some("2"));
   }
 
   #[test]

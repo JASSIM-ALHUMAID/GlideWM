@@ -70,6 +70,10 @@ pub struct WmState {
   /// config file. Config reload clears all overrides.
   workspace_config_overrides: HashMap<String, WorkspaceConfig>,
 
+  // Session name -> original file name, even across multiple renames
+  // and destruction of an empty workspace.
+  workspace_original_names: HashMap<String, String>,
+
   /// Windows that the WM should ignore. Windows can be added via the
   /// `ignore` command.
   pub ignored_windows: Vec<NativeWindow>,
@@ -107,6 +111,7 @@ impl WmState {
       unmanaged_or_minimized_timestamp: None,
       binding_modes: Vec::new(),
       workspace_config_overrides: HashMap::new(),
+      workspace_original_names: HashMap::new(),
       ignored_windows: Vec::new(),
       is_paused: false,
       is_focus_synced: false,
@@ -149,12 +154,46 @@ impl WmState {
     self.workspace_config_overrides.get(name)
   }
 
+  /// Carry the file identity and recent-workspace target across a rename.
+  pub fn record_workspace_rename(&mut self, old: &str, new: &str) {
+    let original = self
+      .workspace_original_names
+      .remove(old)
+      .unwrap_or_else(|| old.to_owned());
+    if original != new {
+      self.workspace_original_names.insert(new.to_owned(), original);
+    }
+    if self.recent_workspace_name.as_deref() == Some(old) {
+      self.recent_workspace_name = Some(new.to_owned());
+    }
+    self.remove_workspace_config_override(old);
+  }
+
   /// Removes all runtime workspace config overrides.
   ///
   /// Used on config reload, which re-syncs workspace configs from the
   /// user's config file.
   pub fn clear_workspace_config_overrides(&mut self) {
     self.workspace_config_overrides.clear();
+    let names = std::mem::take(&mut self.workspace_original_names);
+    if names.is_empty() {
+      return;
+    }
+
+    // Match active workspaces to their original slots before the fresh
+    // YAML is applied, including when several workspaces were renamed.
+    for workspace in self.workspaces() {
+      let mut config = workspace.config();
+      if let Some(original) = names.get(&config.name) {
+        config.name.clone_from(original);
+        workspace.set_config(config);
+      }
+    }
+    if let Some(recent) = &mut self.recent_workspace_name {
+      if let Some(original) = names.get(recent.as_str()) {
+        recent.clone_from(original);
+      }
+    }
   }
 
   /// Populates the initial WM state by creating containers for all
