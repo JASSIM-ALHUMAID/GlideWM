@@ -175,7 +175,7 @@ mod tests {
   use super::*;
   use crate::{
     commands::container::{attach_container, set_focused_descendant},
-    models::{SplitContainer, TilingWindow, Workspace},
+    models::{NonTilingWindow, SplitContainer, TilingWindow, Workspace},
     test_utils::mock_scrolling_workspace,
   };
 
@@ -188,6 +188,42 @@ mod tests {
     tiling_focus_target(origin, direction)
       .unwrap()
       .map(|container| container.id())
+  }
+
+  #[test]
+  fn cross_axis_focus_skips_floating_windows_and_stale_ids() {
+    let floating = NonTilingWindow::mock().call();
+    let tiled = TilingWindow::mock().call();
+    let workspace = Workspace::mock()
+      .tiling_direction(TilingDirection::Vertical)
+      .tiling_containers(vec![tiled.clone().into()])
+      .non_tiling_windows(vec![floating.clone()])
+      .call();
+
+    set_focused_descendant(&floating.clone().into(), None);
+    workspace.borrow_child_focus_order_mut().push_front(Uuid::new_v4());
+
+    // Bound iteration so a regression fails before entering find_map.
+    let ids = workspace
+      .child_focus_order()
+      .take(3)
+      .map(|child| child.id())
+      .collect::<Vec<_>>();
+    assert_eq!(ids, vec![floating.id(), tiled.id()]);
+    assert_eq!(
+      workspace.descendant_in_direction(&Direction::Left).map(|w| w.id()),
+      Some(tiled.id())
+    );
+  }
+
+  #[test]
+  fn cross_axis_focus_terminates_without_a_tiled_child() {
+    let workspace = Workspace::mock()
+      .non_tiling_windows(vec![NonTilingWindow::mock().call()])
+      .call();
+
+    assert_eq!(workspace.child_focus_order().take(2).count(), 1);
+    assert!(workspace.descendant_in_direction(&Direction::Up).is_none());
   }
 
   #[test]
