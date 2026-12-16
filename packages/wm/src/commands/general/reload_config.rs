@@ -11,7 +11,8 @@ use crate::{
   commands::{window::run_window_rules, workspace::sort_workspaces},
   layouts::{self, ScrollAxisPolicy},
   traits::{
-    CommonGetters, TilingDirectionGetters, TilingSizeGetters, WindowGetters,
+    CommonGetters, TilingDirectionGetters, TilingSizeGetters,
+    WindowGetters,
   },
   user_config::UserConfig,
   wm::WindowManager,

@@ -24,7 +24,9 @@ impl SizeChange {
   fn pixels(self, reference: i32, current: i32) -> i32 {
     match self {
       Self::To(length) => length.to_px(reference, None),
-      Self::By(delta) => current.saturating_add(delta.to_px(reference, None)),
+      Self::By(delta) => {
+        current.saturating_add(delta.to_px(reference, None))
+      }
     }
   }
 }
@@ -96,7 +98,8 @@ fn set_tiling_window_length(
     } else {
       let (horizontal_gap, vertical_gap) =
         container_to_resize.inner_gaps()?;
-      let siblings = i32::try_from(container_to_resize.tiling_siblings().count())?;
+      let siblings =
+        i32::try_from(container_to_resize.tiling_siblings().count())?;
       let rect = parent.to_rect()?;
       let (extent, gap) = if is_width_resize {
         (rect.width(), horizontal_gap)
@@ -115,12 +118,15 @@ fn set_tiling_window_length(
     let tiling_size = match change {
       SizeChange::To(length) => length.to_percentage(parent_length),
       SizeChange::By(delta) => {
-        container_to_resize.tiling_size() + delta.to_percentage(parent_length)
+        container_to_resize.tiling_size()
+          + delta.to_percentage(parent_length)
       }
     };
 
     // Skip the resize if the window is already at the target size.
-    if (container_to_resize.tiling_size() - tiling_size).abs() > f32::EPSILON {
+    if (container_to_resize.tiling_size() - tiling_size).abs()
+      > f32::EPSILON
+    {
       layouts::resize_tiling_container(&container_to_resize, tiling_size);
 
       state
@@ -162,8 +168,9 @@ fn set_floating_window_size(
       })
     };
 
-  let target_width_px = target_width
-    .map(|change| change.pixels(monitor_rect.width(), window_rect.width()));
+  let target_width_px = target_width.map(|change| {
+    change.pixels(monitor_rect.width(), window_rect.width())
+  });
 
   let new_width = length_with_clamp(
     target_width_px,
@@ -171,8 +178,9 @@ fn set_floating_window_size(
     MIN_FLOATING_WIDTH,
   );
 
-  let target_height_px = target_height
-    .map(|change| change.pixels(monitor_rect.height(), window_rect.height()));
+  let target_height_px = target_height.map(|change| {
+    change.pixels(monitor_rect.height(), window_rect.height())
+  });
 
   let new_height = length_with_clamp(
     target_height_px,

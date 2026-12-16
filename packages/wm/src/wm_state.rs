@@ -161,7 +161,9 @@ impl WmState {
       .remove(old)
       .unwrap_or_else(|| old.to_owned());
     if original != new {
-      self.workspace_original_names.insert(new.to_owned(), original);
+      self
+        .workspace_original_names
+        .insert(new.to_owned(), original);
     }
     if self.recent_workspace_name.as_deref() == Some(old) {
       self.recent_workspace_name = Some(new.to_owned());

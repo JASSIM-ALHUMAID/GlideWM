@@ -201,7 +201,9 @@ mod tests {
       .call();
 
     set_focused_descendant(&floating.clone().into(), None);
-    workspace.borrow_child_focus_order_mut().push_front(Uuid::new_v4());
+    workspace
+      .borrow_child_focus_order_mut()
+      .push_front(Uuid::new_v4());
 
     // Bound iteration so a regression fails before entering find_map.
     let ids = workspace
@@ -211,7 +213,9 @@ mod tests {
       .collect::<Vec<_>>();
     assert_eq!(ids, vec![floating.id(), tiled.id()]);
     assert_eq!(
-      workspace.descendant_in_direction(&Direction::Left).map(|w| w.id()),
+      workspace
+        .descendant_in_direction(&Direction::Left)
+        .map(|w| w.id()),
       Some(tiled.id())
     );
   }
@@ -261,7 +265,9 @@ mod tests {
       .call();
     for monitor in [primary.clone(), secondary.clone()] {
       attach_container(
-        &monitor.into(), &state.root_container.clone().into(), None,
+        &monitor.into(),
+        &state.root_container.clone().into(),
+        None,
       )
       .unwrap();
     }

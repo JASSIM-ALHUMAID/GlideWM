@@ -910,7 +910,9 @@ fn move_child_in_direction(
         .queue_container_to_redraw(window.clone());
 
       if window.focus_index() == 0 {
-        state.pending_sync.queue_workspace_to_rescroll(workspace.clone());
+        state
+          .pending_sync
+          .queue_workspace_to_rescroll(workspace.clone());
       }
 
       return Ok(());

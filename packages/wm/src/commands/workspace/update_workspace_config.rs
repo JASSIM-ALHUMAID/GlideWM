@@ -61,10 +61,15 @@ pub fn update_workspace_config(
   // Activation, ordering and next/previous navigation all read this
   // ordered list. Keep the slot in place and leave the YAML untouched.
   if updated_config.name != current_config.name {
-    if let Some(index) = config.workspace_config_index(&current_config.name) {
-      config.value.workspaces[index].name.clone_from(&updated_config.name);
+    if let Some(index) =
+      config.workspace_config_index(&current_config.name)
+    {
+      config.value.workspaces[index]
+        .name
+        .clone_from(&updated_config.name);
     }
-    state.record_workspace_rename(&current_config.name, &updated_config.name);
+    state
+      .record_workspace_rename(&current_config.name, &updated_config.name);
   }
   state.set_workspace_config_override(updated_config);
 
@@ -148,7 +153,9 @@ mod tests {
       .workspaces(vec![Workspace::mock().call(), workspace.clone()])
       .call();
     attach_container(
-      &monitor.clone().into(), &state.root_container.clone().into(), None,
+      &monitor.clone().into(),
+      &state.root_container.clone().into(),
+      None,
     )
     .unwrap();
 
@@ -159,13 +166,19 @@ mod tests {
       keep_alive: None,
     };
     assert!(update_workspace_config(
-      &workspace, &mut state, &mut config, &rename("3"),
+      &workspace,
+      &mut state,
+      &mut config,
+      &rename("3"),
     )
     .is_err());
     state.recent_workspace_name = Some("2".to_owned());
     for name in ["work", "dev"] {
       update_workspace_config(
-        &workspace, &mut state, &mut config, &rename(name),
+        &workspace,
+        &mut state,
+        &mut config,
+        &rename(name),
       )
       .unwrap();
     }

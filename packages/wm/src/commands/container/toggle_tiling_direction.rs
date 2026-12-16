@@ -32,9 +32,13 @@ pub fn toggle_tiling_direction(
   // An axis change can leave a valid offset pointing at a different
   // item. Reconcile it on the same sync that redraws the new layout.
   if let DirectionContainer::Workspace(workspace) = &direction_container {
-    state.pending_sync.queue_container_to_redraw(workspace.clone());
+    state
+      .pending_sync
+      .queue_container_to_redraw(workspace.clone());
     if layouts::supports_scrolling(workspace) {
-      state.pending_sync.queue_workspace_to_rescroll(workspace.clone());
+      state
+        .pending_sync
+        .queue_workspace_to_rescroll(workspace.clone());
     }
   }
 

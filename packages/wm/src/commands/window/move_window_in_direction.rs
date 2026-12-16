@@ -547,10 +547,18 @@ mod tests {
 
     for (axis, next, back) in [
       (TilingDirection::Vertical, Direction::Down, Direction::Up),
-      (TilingDirection::Horizontal, Direction::Right, Direction::Left),
+      (
+        TilingDirection::Horizontal,
+        Direction::Right,
+        Direction::Left,
+      ),
     ] {
       let (workspace, windows) = mock_scrolling_workspace(
-        axis, 4, 0.7, &GapsConfig::default(), ScrollConfig::default(),
+        axis,
+        4,
+        0.7,
+        &GapsConfig::default(),
+        ScrollConfig::default(),
       );
       let mut state = WmState::mock();
       attach_container(
@@ -564,7 +572,10 @@ mod tests {
 
       for index in 1..=2 {
         move_window_in_direction(
-          windows[0].clone().into(), &next, &mut state, &UserConfig::mock(),
+          windows[0].clone().into(),
+          &next,
+          &mut state,
+          &UserConfig::mock(),
         )
         .unwrap();
         update_scroll_position(&focused, &mut state).unwrap();

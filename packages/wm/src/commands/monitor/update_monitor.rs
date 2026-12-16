@@ -46,11 +46,15 @@ mod tests {
   #[test]
   fn only_a_viewport_change_requests_a_rescroll() {
     let workspace = Workspace::mock().call();
-    let monitor = Monitor::mock().workspaces(vec![workspace.clone()]).call();
+    let monitor =
+      Monitor::mock().workspaces(vec![workspace.clone()]).call();
     let mut state = WmState::mock();
     let mut properties = monitor.native_properties();
     update_monitor(
-      &monitor, &monitor.native(), properties.clone(), &mut state,
+      &monitor,
+      &monitor.native(),
+      properties.clone(),
+      &mut state,
     )
     .unwrap();
     assert!(!state.pending_sync.needs_rescroll(&workspace));
