@@ -17,7 +17,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
@@ -27,8 +27,8 @@ jobs:
       - name: Test the WM, CLI, shared models and watcher
         run: cargo test --locked -p wm -p wm-cli -p wm-common -p wm-watcher
 
-      - name: Test recovery geometry on the platform test thread
-        run: cargo test --locked -p wm-platform --test test -- recovery --test-threads=1
+      - name: Test recovery geometry
+        run: cargo test --locked -p wm-platform --test recovery
 
       - name: Build matching Windows binaries
         run: cargo build --release --locked -p wm -p wm-watcher -p wm-cli

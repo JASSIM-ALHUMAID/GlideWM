@@ -14,8 +14,6 @@ mod mouse_listener;
 mod native_window;
 mod platform_event;
 mod platform_impl;
-#[cfg(target_os = "windows")]
-pub mod recovery;
 mod single_instance;
 mod thread_bound;
 mod thumbnail_overlay;

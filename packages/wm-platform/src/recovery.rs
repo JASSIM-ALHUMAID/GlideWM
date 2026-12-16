@@ -115,7 +115,8 @@ pub fn set_hidden(window: &NativeWindow, hidden: bool) -> Result<()> {
 
 /// Returns a reachable frame only if the title bar is off-screen or
 /// reduced to a sliver. Keep usable placements exactly as they are.
-fn reachable_frame(frame: &Rect, area: &Rect) -> Option<Rect> {
+#[must_use]
+pub fn reachable_frame(frame: &Rect, area: &Rect) -> Option<Rect> {
   let width = frame.width().min(area.width());
   let height = frame.height().min(area.height());
   if width <= 0 || height <= 0 {
@@ -234,30 +235,4 @@ pub fn watch_process(pid: u32) -> Result<()> {
     restore(&window, pid);
   }
   Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn recovers_parked_windows_on_every_edge() {
-    let area = Rect::from_xy(-1600, 20, 1600, 900);
-    for (x, y) in [(-2200, 50), (64, 50), (-800, -500), (-800, 919)] {
-      let frame = Rect::from_xy(x, y, 500, 400);
-      let target = reachable_frame(&frame, &area).unwrap();
-      assert_eq!(target.intersection_area(&area), 500 * 400);
-      assert_eq!(reachable_frame(&target, &area), None);
-    }
-  }
-
-  #[test]
-  fn preserves_usable_frames_and_handles_small_displays() {
-    let area = Rect::from_xy(0, 0, 800, 600);
-    let visible = Rect::from_xy(-50, -8, 500, 400);
-    assert_eq!(reachable_frame(&visible, &area), None);
-    let large = Rect::from_xy(3000, 0, 1920, 1080);
-    assert_eq!(reachable_frame(&large, &area), Some(area));
-    assert_eq!(reachable_frame(&large, &Rect::from_xy(0, 0, 0, 0)), None);
-  }
 }
