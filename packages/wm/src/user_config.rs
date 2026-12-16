@@ -15,7 +15,7 @@ use crate::{
 const SAMPLE_CONFIG: &str =
   include_str!("../../../resources/assets/sample-config.yaml");
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct UserConfig {
   /// Path to the user config file.
   pub path: PathBuf,

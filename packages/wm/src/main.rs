@@ -123,7 +123,7 @@ async fn start_wm(
 
   let mut wm = WindowManager::new(&mut config, dispatcher.clone())?;
 
-  let mut ipc_server = IpcServer::start().await?;
+  let mut ipc_server = IpcServer::start(&config.value.ipc).await?;
 
   // On macOS, update the current process' PATH variable so that
   // `shell-exec` can resolve programs defined in the shell's PATH. Skip if

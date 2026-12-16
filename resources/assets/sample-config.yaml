@@ -110,6 +110,32 @@ general:
       # Easing curve as cubic-bezier control points [x1, y1, x2, y2].
       curve: [0.22, 1.0, 0.36, 1.0]
 
+# Access control for the local IPC interface (used by the CLI, status bars
+# and other automation). It only listens on localhost, but any local
+# process can connect to it, so these settings bound what a client may do.
+ipc:
+  # What connected clients are allowed to do:
+  # - 'read_only': queries and event subscriptions.
+  # - 'window_control': window and workspace commands (focus, move,
+  #   resize, layout).
+  # - 'shell_exec': launching applications with `shell-exec`.
+  #
+  # Remove a permission to take it away from every client. The origin
+  # allowlist below is what separates browser pages from local programs.
+  permissions: ['read_only', 'window_control']
+
+  # Browser origins allowed to connect over WebSocket. Non-browser
+  # clients (the CLI, status bars) don't send an origin and aren't
+  # affected. Empty blocks every website, so a malicious page can't
+  # drive the window manager.
+  allowed_origins: []
+
+  # Largest accepted request message, in bytes.
+  max_message_bytes: 1048576
+
+  # Largest number of concurrent IPC connections.
+  max_connections: 16
+
 gaps:
   # Whether to scale the gaps with the DPI of the monitor.
   scale_with_dpi: true

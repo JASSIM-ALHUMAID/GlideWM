@@ -155,6 +155,24 @@ impl WmState {
     self.workspace_config_overrides.get(name)
   }
 
+  /// Snapshot of all runtime workspace config overrides.
+  ///
+  /// Pass it to [`WmState::restore_workspace_config_overrides`] to roll a
+  /// failed operation back.
+  pub fn workspace_config_overrides_snapshot(
+    &self,
+  ) -> HashMap<String, WorkspaceConfig> {
+    self.workspace_config_overrides.clone()
+  }
+
+  /// Replaces all runtime workspace config overrides with a snapshot.
+  pub fn restore_workspace_config_overrides(
+    &mut self,
+    overrides: HashMap<String, WorkspaceConfig>,
+  ) {
+    self.workspace_config_overrides = overrides;
+  }
+
   /// Carry the file identity and recent-workspace target across a rename.
   pub fn record_workspace_rename(&mut self, old: &str, new: &str) {
     let original = self

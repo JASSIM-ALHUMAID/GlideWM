@@ -8,7 +8,7 @@ use wm_platform::{
   Delta, Direction, LengthUnit, LengthValue, OpacityValue,
 };
 
-use crate::{TilingDirection, WorkspaceLayout};
+use crate::{IpcPermission, TilingDirection, WorkspaceLayout};
 
 const VERSION: &str = env!("VERSION_NUMBER");
 
@@ -84,6 +84,21 @@ impl AppCommand {
       }
     } else {
       AppCommand::parse_from(args)
+    }
+  }
+
+  /// Permission that an IPC client needs to run this command.
+  #[must_use]
+  pub fn required_permission(&self) -> IpcPermission {
+    match self {
+      Self::Start { .. } => IpcPermission::ShellExec,
+      Self::Query { .. } | Self::Sub { .. } | Self::Unsub { .. } => {
+        IpcPermission::ReadOnly
+      }
+      Self::Command { command, .. } => match command {
+        InvokeCommand::ShellExec { .. } => IpcPermission::ShellExec,
+        _ => IpcPermission::WindowControl,
+      },
     }
   }
 }
@@ -919,6 +934,43 @@ mod tests {
       iter::once("").chain(unparsed.split_whitespace()),
     )
     .unwrap()
+  }
+
+  /// Read commands need the least permission, window commands more, and
+  /// launching a process the most.
+  #[test]
+  fn classifies_commands_by_required_permission() {
+    let read =
+      AppCommand::try_parse_from(["glidewm", "query", "focused"]).unwrap();
+    assert_eq!(read.required_permission(), IpcPermission::ReadOnly);
+
+    let sub = AppCommand::try_parse_from([
+      "glidewm",
+      "sub",
+      "--events",
+      "focus_changed",
+    ])
+    .unwrap();
+    assert_eq!(sub.required_permission(), IpcPermission::ReadOnly);
+
+    let window = AppCommand::try_parse_from([
+      "glidewm",
+      "command",
+      "set-tiling-direction",
+      "horizontal",
+    ])
+    .unwrap();
+    assert_eq!(window.required_permission(), IpcPermission::WindowControl);
+
+    let exec = AppCommand::try_parse_from([
+      "glidewm",
+      "command",
+      "shell-exec",
+      "--",
+      "notepad.exe",
+    ])
+    .unwrap();
+    assert_eq!(exec.required_permission(), IpcPermission::ShellExec);
   }
 
   #[test]

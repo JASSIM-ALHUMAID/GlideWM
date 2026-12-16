@@ -22,6 +22,10 @@ pub struct ParsedConfig {
   pub binding_modes: Vec<BindingModeConfig>,
   pub gaps: GapsConfig,
   pub general: GeneralConfig,
+
+  /// Access control for the local IPC interface.
+  pub ipc: IpcConfig,
+
   pub keybindings: Vec<KeybindingConfig>,
 
   /// Layout config shared by all workspaces.
@@ -55,6 +59,7 @@ struct RawParsedConfig {
   binding_modes: Vec<BindingModeConfig>,
   gaps: GapsConfig,
   general: GeneralConfig,
+  ipc: IpcConfig,
   keybindings: Vec<KeybindingConfig>,
   layout: LayoutsConfig,
   window_behavior: WindowBehaviorConfig,
@@ -75,6 +80,7 @@ impl RawParsedConfig {
       binding_modes,
       gaps,
       general,
+      ipc,
       keybindings,
       layout,
       window_behavior,
@@ -139,6 +145,7 @@ impl RawParsedConfig {
       binding_modes,
       gaps,
       general,
+      ipc,
       keybindings,
       layout,
       window_behavior,
@@ -526,6 +533,15 @@ impl TryFrom<[f64; 4]> for AnimationCurve {
     if !(0.0..=1.0).contains(&x1) || !(0.0..=1.0).contains(&x2) {
       anyhow::bail!(
         "Cubic bezier x coordinates must be within [0, 1], got \
+         '[{x1}, {y1}, {x2}, {y2}]'."
+      );
+    }
+
+    // Y coordinates may overshoot [0, 1] for bouncy easing, but a
+    // non-finite value would make every sampled frame invalid.
+    if !y1.is_finite() || !y2.is_finite() {
+      anyhow::bail!(
+        "Cubic bezier y coordinates must be finite, got \
          '[{x1}, {y1}, {x2}, {y2}]'."
       );
     }
@@ -1111,6 +1127,73 @@ where
   }
 }
 
+/// Access control for the local IPC interface.
+///
+/// The interface only listens on loopback, but any local process can
+/// connect to it: these settings bound what a connected client may do.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct IpcConfig {
+  /// Permissions granted to connected clients.
+  pub permissions: Vec<IpcPermission>,
+
+  /// Browser origins allowed to connect over WebSocket.
+  ///
+  /// Non-browser clients (the CLI, status bars) don't send an `Origin`
+  /// header and aren't affected. An empty list blocks every browser page,
+  /// so a website can't drive the WM.
+  pub allowed_origins: Vec<String>,
+
+  /// Largest accepted request message, in bytes.
+  pub max_message_bytes: usize,
+
+  /// Largest number of concurrent IPC connections.
+  pub max_connections: usize,
+}
+
+impl Default for IpcConfig {
+  fn default() -> Self {
+    Self {
+      // Window control was available to every IPC client before
+      // permissions existed, so it stays enabled by default. Launching
+      // applications is the privileged one and must be opted into.
+      permissions: vec![
+        IpcPermission::ReadOnly,
+        IpcPermission::WindowControl,
+      ],
+      allowed_origins: Vec::new(),
+      max_message_bytes: 1024 * 1024,
+      max_connections: 16,
+    }
+  }
+}
+
+/// What a connected IPC client is allowed to do.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IpcPermission {
+  /// Queries and event subscriptions.
+  ReadOnly,
+
+  /// Window and workspace commands (focus, move, resize, layout).
+  WindowControl,
+
+  /// Launching applications with `shell-exec`.
+  ShellExec,
+}
+
+impl IpcPermission {
+  /// Name used in the config file and in errors.
+  #[must_use]
+  pub fn config_name(self) -> &'static str {
+    match self {
+      Self::ReadOnly => "read_only",
+      Self::WindowControl => "window_control",
+      Self::ShellExec => "shell_exec",
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use indoc::indoc;
@@ -1154,6 +1237,51 @@ mod tests {
       &[Key::OemMinus],
       "The previous preset is bound to the `-` key."
     );
+  }
+
+  /// IPC access defaults to the least privilege that keeps existing
+  /// automation working.
+  #[test]
+  fn ipc_defaults_to_least_privilege() {
+    let config = ParsedConfig::default();
+
+    assert!(config.ipc.permissions.contains(&IpcPermission::ReadOnly));
+    // Window control was available to every client before permissions.
+    assert!(config
+      .ipc
+      .permissions
+      .contains(&IpcPermission::WindowControl));
+    // Launching applications and browser pages must be opted into.
+    assert!(!config.ipc.permissions.contains(&IpcPermission::ShellExec));
+    assert_eq!(config.ipc.allowed_origins, Vec::<String>::new());
+
+    let config = parse_config(indoc! {r"
+      ipc:
+        permissions: ['read_only']
+        allowed_origins: ['https://example.com']
+      "})
+    .unwrap();
+
+    assert_eq!(config.ipc.permissions, vec![IpcPermission::ReadOnly]);
+    assert_eq!(
+      config.ipc.allowed_origins,
+      vec!["https://example.com".to_string()]
+    );
+  }
+
+  /// Overshooting y coordinates are valid easing, but a non-finite one
+  /// would poison every sampled frame.
+  #[test]
+  fn animation_curve_rejects_non_finite_y() {
+    for y in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+      assert!(AnimationCurve::try_from([0.22, y, 0.36, 1.0]).is_err());
+      assert!(AnimationCurve::try_from([0.22, 1.0, 0.36, y]).is_err());
+    }
+
+    // Finite overshoot is kept.
+    let curve = AnimationCurve::try_from([0.22, 1.4, 0.36, -0.4]).unwrap();
+    assert_eq!(curve.y1, 1.4);
+    assert_eq!(curve.y2, -0.4);
   }
 
   /// The cycle order in [`WorkspaceLayout::ALL`] must match what

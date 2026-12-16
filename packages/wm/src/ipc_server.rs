@@ -9,19 +9,27 @@ use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
 use tokio::{
   net::{TcpListener, TcpStream},
-  sync::{broadcast, mpsc, oneshot, watch},
+  sync::{broadcast, mpsc, oneshot, watch, Semaphore},
   task,
 };
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::{
+  accept_hdr_async,
+  tungstenite::{
+    handshake::server::{ErrorResponse, Request, Response},
+    http::{HeaderValue, StatusCode},
+    Message,
+  },
+};
 use tracing::{info, warn};
 use uuid::Uuid;
 use wm_common::{
   AppCommand, AppMetadataData, BindingModesData, ClientRequest,
   ClientResponseData, ClientResponseMessage, CommandData,
   EventSubscribeData, EventSubscriptionData, EventSubscriptionMessage,
-  FocusedData, MonitorsData, QueryCommand, ServerMessage,
-  SubscribableEvent, TilingDirectionData, WindowsData, WmEvent,
-  WmSnapshot, WorkspacesData, DEFAULT_IPC_PORT, IPC_PROTOCOL_VERSION,
+  FocusedData, IpcConfig, IpcPermission, MonitorsData, QueryCommand,
+  ServerMessage, SubscribableEvent, TilingDirectionData, WindowsData,
+  WmEvent, WmSnapshot, WorkspacesData, DEFAULT_IPC_PORT,
+  IPC_PROTOCOL_VERSION,
 };
 
 use crate::{
@@ -52,6 +60,115 @@ const OUTBOUND_EVENT_CAPACITY: usize = 64;
 /// A connection has at most one command in flight (it stops reading
 /// requests until the response was written), so one slot is enough.
 const OUTBOUND_RESPONSE_CAPACITY: usize = 1;
+
+/// Access settings of the IPC server that apply to its connections.
+///
+/// Permissions are checked against the live config for every request, but
+/// the origin allowlist and the limits belong to the listening socket, so
+/// changes to them take effect when the server restarts.
+#[derive(Clone, Debug)]
+struct IpcAccess {
+  /// Browser origins allowed to connect over WebSocket.
+  allowed_origins: Vec<String>,
+
+  /// Largest accepted request message, in bytes.
+  max_message_bytes: usize,
+}
+
+impl IpcAccess {
+  /// Settings from the user config.
+  fn from_config(config: &IpcConfig) -> Self {
+    Self {
+      allowed_origins: config.allowed_origins.clone(),
+      max_message_bytes: config.max_message_bytes,
+    }
+  }
+}
+
+/// Whether a WebSocket client with the given `Origin` header may connect.
+///
+/// Clients without an origin (the CLI, status bars) are always allowed;
+/// browser pages are only allowed when their origin is listed. An origin
+/// that isn't valid UTF-8 never matches.
+fn is_origin_allowed(
+  origin: Option<&HeaderValue>,
+  allowed_origins: &[String],
+) -> bool {
+  origin.is_none_or(|origin| {
+    origin.to_str().is_ok_and(|origin| {
+      allowed_origins.iter().any(|allowed| allowed == origin)
+    })
+  })
+}
+
+/// Accepts a WebSocket handshake only from allowed origins.
+// The error is tungstenite's handshake response, which isn't mine to
+// shrink.
+#[allow(clippy::result_large_err)]
+fn check_origin(
+  request: &Request,
+  response: Response,
+  allowed_origins: &[String],
+) -> Result<Response, ErrorResponse> {
+  let origin = request.headers().get("origin");
+
+  if is_origin_allowed(origin, allowed_origins) {
+    return Ok(response);
+  }
+
+  warn!("Rejected IPC connection from origin: {:?}.", origin);
+
+  let mut error = ErrorResponse::new(Some(
+    "This origin isn't allowed to connect to the WM.".to_string(),
+  ));
+  *error.status_mut() = StatusCode::FORBIDDEN;
+
+  Err(error)
+}
+
+/// Accepts the WebSocket handshake, rejecting disallowed origins.
+///
+/// Rejecting the handshake happens before any request is read, so a
+/// rejected browser page can't drive the WM.
+// The error is tungstenite's handshake response, which isn't mine to
+// shrink.
+#[allow(clippy::result_large_err)]
+async fn accept_connection(
+  stream: TcpStream,
+  allowed_origins: Vec<String>,
+) -> anyhow::Result<tokio_tungstenite::WebSocketStream<TcpStream>> {
+  let ws_stream = accept_hdr_async(
+    stream,
+    move |request: &Request, response: Response| {
+      check_origin(request, response, &allowed_origins)
+    },
+  )
+  .await
+  .context("Error during websocket handshake.")?;
+
+  Ok(ws_stream)
+}
+
+/// Whether a request message exceeds the configured limit.
+fn is_message_too_large(text: &str, max_message_bytes: usize) -> bool {
+  text.len() > max_message_bytes
+}
+
+/// Fails unless the config grants `required` to IPC clients.
+fn ensure_ipc_permission(
+  required: IpcPermission,
+  config: &UserConfig,
+) -> anyhow::Result<()> {
+  if config.value.ipc.permissions.contains(&required) {
+    return Ok(());
+  }
+
+  bail!(
+    "The IPC client isn't allowed to use '{}'. Add it to `ipc.permissions` \
+     in the config to allow it.",
+    required.config_name()
+  )
+}
 
 /// A request forwarded from a connection to the WM loop.
 pub struct IpcMessage {
@@ -108,7 +225,12 @@ pub struct IpcServer {
 }
 
 impl IpcServer {
-  pub async fn start() -> anyhow::Result<Self> {
+  /// Starts the IPC server on the local interface.
+  ///
+  /// The origin allowlist and the connection limits are taken from
+  /// `config` for the lifetime of the server; the permission checks read
+  /// the live config instead.
+  pub async fn start(config: &IpcConfig) -> anyhow::Result<Self> {
     let (message_tx, message_rx) = mpsc::unbounded_channel();
     let (event_tx, _event_rx) = broadcast::channel(EVENT_BUFFER_CAPACITY);
     let (snapshot_tx, snapshot_rx) = mpsc::unbounded_channel();
@@ -117,13 +239,32 @@ impl IpcServer {
     let server = TcpListener::bind(server_addr.clone()).await?;
     info!("IPC server started on: '{}'.", server_addr);
 
+    let access = IpcAccess::from_config(config);
+    let connection_limit =
+      Arc::new(Semaphore::new(config.max_connections));
+
     let task = task::spawn(async move {
       while let Ok((stream, addr)) = server.accept().await {
         let message_tx = message_tx.clone();
+        let access = access.clone();
+
+        // Refuse connections beyond the limit instead of growing.
+        let Ok(permit) = connection_limit.clone().try_acquire_owned()
+        else {
+          warn!(
+            "Rejected IPC connection from {}: too many connections.",
+            addr
+          );
+          drop(stream);
+          continue;
+        };
 
         task::spawn(async move {
+          // Held for the lifetime of the connection.
+          let _permit = permit;
+
           if let Err(err) =
-            Self::handle_connection(stream, addr, message_tx).await
+            Self::handle_connection(stream, addr, message_tx, access).await
           {
             warn!("Error handling connection: {}", err);
           }
@@ -158,12 +299,12 @@ impl IpcServer {
     stream: TcpStream,
     addr: SocketAddr,
     message_tx: mpsc::UnboundedSender<IpcMessage>,
+    access: IpcAccess,
   ) -> anyhow::Result<()> {
     info!("Incoming IPC connection from: {}.", addr);
 
-    let ws_stream = accept_async(stream)
-      .await
-      .context("Error during websocket handshake.")?;
+    let ws_stream =
+      accept_connection(stream, access.allowed_origins.clone()).await?;
 
     let (mut outgoing, mut incoming) = ws_stream.split();
 
@@ -202,6 +343,22 @@ impl IpcServer {
                 }
 
                 let text = message.to_text()?;
+
+                // Bound the request size before parsing it.
+                if is_message_too_large(text, access.max_message_bytes) {
+                  let response = Self::to_client_response_msg(
+                    None,
+                    String::new(),
+                    Err(anyhow::anyhow!(
+                      "Request message is too large ({} bytes, limit {}).",
+                      text.len(),
+                      access.max_message_bytes
+                    )),
+                  )?;
+
+                  outgoing.send(response).await?;
+                  continue;
+                }
 
                 match serde_json::from_str::<ClientRequest>(text) {
                   Ok(request) => {
@@ -314,6 +471,9 @@ impl IpcServer {
     wm: &mut WindowManager,
     config: &mut UserConfig,
   ) -> anyhow::Result<ClientResponseData> {
+    // Bound what a client can do before acting on its command.
+    ensure_ipc_permission(app_command.required_permission(), config)?;
+
     let response_data = match app_command {
       AppCommand::Query { command } => match command {
         QueryCommand::Windows => {
@@ -782,6 +942,68 @@ mod tests {
       binding_modes: Vec::new(),
       is_paused: false,
     }
+  }
+
+  #[test]
+  fn allows_only_listed_browser_origins() {
+    let allowed = vec!["https://example.com".to_string()];
+
+    // Non-browser clients don't send an origin.
+    assert!(is_origin_allowed(None, &allowed));
+
+    assert!(is_origin_allowed(
+      Some(&HeaderValue::from_static("https://example.com")),
+      &allowed
+    ));
+
+    // A website that isn't listed can't drive the WM.
+    assert!(!is_origin_allowed(
+      Some(&HeaderValue::from_static("https://evil.example")),
+      &allowed
+    ));
+
+    // With no allowlist, every browser page is rejected.
+    assert!(!is_origin_allowed(
+      Some(&HeaderValue::from_static("https://example.com")),
+      &[]
+    ));
+    assert!(is_origin_allowed(None, &[]));
+  }
+
+  #[test]
+  fn rejects_messages_over_the_limit() {
+    assert!(!is_message_too_large("{}", 2));
+    assert!(is_message_too_large("{} ", 2));
+    assert!(!is_message_too_large("", 0));
+  }
+
+  #[test]
+  fn enforces_configured_permissions() {
+    let mut config = UserConfig::mock();
+    config.value.ipc.permissions = vec![IpcPermission::ReadOnly];
+
+    assert!(
+      ensure_ipc_permission(IpcPermission::ReadOnly, &config).is_ok()
+    );
+
+    let err = ensure_ipc_permission(IpcPermission::WindowControl, &config)
+      .unwrap_err()
+      .to_string();
+    assert!(err.contains("window_control"), "{err}");
+
+    assert!(
+      ensure_ipc_permission(IpcPermission::ShellExec, &config).is_err()
+    );
+
+    // Granting a permission makes it usable, and doesn't grant others.
+    config.value.ipc.permissions =
+      vec![IpcPermission::ReadOnly, IpcPermission::WindowControl];
+    assert!(
+      ensure_ipc_permission(IpcPermission::WindowControl, &config).is_ok()
+    );
+    assert!(
+      ensure_ipc_permission(IpcPermission::ShellExec, &config).is_err()
+    );
   }
 
   fn pause_event(sequence: u64) -> SubscriberUpdate {
