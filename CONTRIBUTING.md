@@ -25,7 +25,7 @@ For PRs, a good place to start are the issues marked as [`good first issue`](htt
 First fork, then clone the repo:
 
 ```shell
-git clone git@github.com:your-username/glazewm.git
+git clone git@github.com:your-username/GlideWM.git
 ```
 
 If not already installed, [install Rust](https://rustup.rs/), then run:
@@ -43,16 +43,18 @@ script:
 ./resources/scripts/install-local.ps1
 ```
 
-After making your changes, push to your fork and [submit a pull request](https://github.com/JASSIM-ALHUMAID/glazewm/pulls) against the `main` branch. Please try to address only a single feature or fix in the PR so that it's easy to review.
+After making your changes, push to your fork and [submit a pull request](https://github.com/JASSIM-ALHUMAID/GlideWM/pulls) against the `my-glide` branch. Please try to address only a single feature or fix in the PR so that it's easy to review.
 
 ### Checks
 
-There is no CI in this fork, so run the checks locally before opening a pull request:
+CI runs the checks on Windows for pushes to `my-glide` and `codex/*`, and for
+pull requests (`.github/workflows/windows-checks.yml`). Run them locally before
+opening a pull request:
 
 ```shell
-cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
 ### Tips

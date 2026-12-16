@@ -106,8 +106,8 @@ GlideWM is **Windows only**, and is built and installed from source. It needs a 
 toolchain. Install it with [rustup](https://rustup.rs), since the build requires nightly.
 
 ```sh
-git clone https://github.com/JASSIM-ALHUMAID/glazewm.git
-cd glazewm
+git clone https://github.com/JASSIM-ALHUMAID/GlideWM.git
+cd GlideWM
 ./resources/scripts/install-local.ps1
 ```
 

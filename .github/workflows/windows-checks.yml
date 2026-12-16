@@ -22,7 +22,13 @@ jobs:
           persist-credentials: false
 
       - name: Install the repository's Rust toolchain
-        run: rustup toolchain install --profile minimal
+        run: rustup toolchain install --profile minimal --component clippy --component rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Test the WM, CLI, shared models and watcher
         shell: pwsh
