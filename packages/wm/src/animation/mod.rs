@@ -1303,7 +1303,7 @@ pub fn is_cloaked_by_external_animation(
 /// Cloaks or uncloaks the window with the given handle.
 #[cfg(target_os = "windows")]
 fn set_cloaked(handle: WindowId, cloaked: bool) -> anyhow::Result<()> {
-  use wm_platform::{recovery, NativeWindow};
+  use wm_platform::{recovery, NativeWindow, NativeWindowWindowsExt};
 
   let window = NativeWindow::from_handle(handle.0);
   Ok(recovery::set_cloaked(&window, cloaked)?)
