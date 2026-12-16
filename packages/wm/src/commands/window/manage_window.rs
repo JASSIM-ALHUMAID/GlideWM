@@ -62,7 +62,9 @@ pub fn manage_window(
     // window is also cloaked here (if window open animations are
     // enabled), so that it can't flash in place before the slide parks
     // it off-screen.
-    state.animations.mark_pending_open(&window, config);
+    if !state.is_paused {
+      state.animations.mark_pending_open(&window, config);
+    }
 
     state.emit_event(WmEvent::WindowManaged {
       managed_window: window.to_dto()?,

@@ -50,6 +50,11 @@ pub fn platform_sync(
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
+  // The deadline timer, IPC and worker updates also enter here.
+  if state.is_paused {
+    return Ok(());
+  }
+
   let focused_container =
     state.focused_container().context("No focused container.")?;
 

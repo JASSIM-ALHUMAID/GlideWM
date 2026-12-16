@@ -1074,6 +1074,25 @@ impl Animations {
       || self.cloaked_for_open.contains_key(&window_id)
   }
 
+  /// Cancels the current batch and hands its final positions to the
+  /// last synchronous redraw before pausing. Late replies have no slot.
+  pub fn cancel_for_pause(&mut self) {
+    self.displayed_workspaces.clear();
+    self.pending_open.clear();
+
+    for (window_id, slot) in std::mem::take(&mut self.slots) {
+      self.send(WorkerCommand::Cancel { window_id });
+      self.abandon(window_id, &slot);
+    }
+
+    for (id, handle) in std::mem::take(&mut self.cloaked_for_open) {
+      if let Err(err) = (self.cloak)(handle, false) {
+        tracing::warn!("Failed to reveal opening window: {err}");
+      }
+      self.abandoned.push(id);
+    }
+  }
+
   /// Notifies the animation worker that the monitor setup changed.
   pub fn displays_changed(&mut self) {
     self.send(WorkerCommand::DisplaysChanged);
@@ -1798,6 +1817,37 @@ mod tests {
       },
       Some(window),
     );
+  }
+
+  #[test]
+  fn pause_releases_cloaks_and_ignores_late_worker_updates() {
+    let (mut animations, mut rx) = animations();
+    let moving = window(&mut animations);
+    let opening = window(&mut animations);
+    animations.cloak = recording_cloak;
+    let sequence = start_move(&mut animations, &mut rx, &moving);
+    cover(&mut animations, &moving, sequence);
+    animations.pending_open.insert(opening.id());
+    animations
+      .cloaked_for_open
+      .insert(opening.id(), opening.native().id());
+
+    animations.cancel_for_pause();
+    assert_eq!(take_cloak_calls(), vec![true, false, false]);
+    assert!(!animations.owns_cloak(moving.id()));
+    assert!(!animations.owns_cloak(opening.id()));
+    assert!(animations.pending_open.is_empty());
+    assert_eq!(animations.take_abandoned().len(), 2);
+
+    let late = animations.apply_update(
+      AnimationUpdate::Finished {
+        window_id: moving.id(),
+        sequence,
+      },
+      Some(&moving),
+    );
+    assert!(late.position.is_none() && !late.needs_redraw);
+    assert!(take_cloak_calls().is_empty());
   }
 
   #[test]

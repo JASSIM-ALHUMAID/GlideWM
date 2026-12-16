@@ -882,10 +882,7 @@ impl WindowManager {
         Ok(())
       }
       InvokeCommand::WmReloadConfig => reload_config(state, config),
-      InvokeCommand::WmTogglePause => {
-        toggle_pause(state);
-        Ok(())
-      }
+      InvokeCommand::WmTogglePause => toggle_pause(state, config),
     }
   }
 
@@ -895,11 +892,13 @@ impl WindowManager {
     config: &mut UserConfig,
     ipc_server: &mut IpcServer,
   ) {
+    // Pausing suppresses ordinary events. The watcher must still
+    // receive the exit notification and shutdown commands must run.
+    if self.state.is_paused {
+      self.state.pending_sync.clear();
+      self.state.is_paused = false;
+    }
     self.state.emit_event(WmEvent::ApplicationExiting);
-
-    // Ensure that the WM is unpaused, otherwise, shutdown commands won't
-    // get executed.
-    self.state.is_paused = false;
 
     // Run user's shutdown commands.
     if let Err(err) = self.process_commands(
