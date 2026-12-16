@@ -1,5 +1,6 @@
 mod active_drag;
 mod app_command;
+mod config_document;
 mod display_state;
 mod dtos;
 mod hide_corner;
@@ -13,6 +14,7 @@ mod wm_event;
 
 pub use active_drag::*;
 pub use app_command::*;
+pub use config_document::*;
 pub use display_state::*;
 pub use dtos::*;
 pub use hide_corner::*;

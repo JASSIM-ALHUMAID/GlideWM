@@ -2,7 +2,7 @@ use anyhow::Context;
 use tracing::{info, warn};
 #[cfg(target_os = "windows")]
 use wm_common::ParsedConfig;
-use wm_common::{WindowRuleEvent, WmEvent};
+use wm_common::{ConfigDocument, WindowRuleEvent, WmEvent};
 #[cfg(target_os = "windows")]
 use wm_platform::NativeWindowWindowsExt;
 
@@ -87,7 +87,7 @@ pub fn reload_config(
       .context("Invalid config path.")?
       .to_string(),
     config_string: config.value_str.clone(),
-    parsed_config: Box::new(config.value.clone()),
+    parsed_config: Box::new(ConfigDocument::from_config(&config.value)?),
   });
 
   // Run config reload commands.

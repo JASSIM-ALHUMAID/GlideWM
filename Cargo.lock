@@ -3512,6 +3512,7 @@ name = "wm-cli"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "clap",
  "futures-util",
  "serde_json",
  "tauri-winres",
@@ -3531,6 +3532,7 @@ dependencies = [
  "indoc",
  "regex",
  "serde",
+ "serde_json",
  "serde_yaml",
  "tracing",
  "uuid",
