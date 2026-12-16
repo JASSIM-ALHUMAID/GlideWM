@@ -411,7 +411,7 @@ mod tests {
     assert_eq!(profile.workspaces[0].layout, WorkspaceLayout::Scrolling);
     assert_eq!(profile.workspaces[1].layout, WorkspaceLayout::Bsp);
     assert!(profile.general.animations.enabled);
-    assert!(profile.general.startup_commands.is_empty());
+    assert_eq!(profile.general.startup_commands, Vec::new());
   }
 
   /// The sample config must parse without errors, and without using any

@@ -32,13 +32,13 @@ impl SizeChange {
 }
 
 pub fn set_window_size(
-  window: WindowContainer,
+  window: &WindowContainer,
   target_width: Option<LengthValue>,
   target_height: Option<LengthValue>,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
   apply_size(
-    &window,
+    window,
     target_width.map(SizeChange::To),
     target_height.map(SizeChange::To),
     state,
@@ -225,7 +225,7 @@ mod tests {
     // length is converted using the viewport extent rather than the space
     // available alongside siblings.
     set_window_size(
-      windows[0].clone().into(),
+      &windows[0].clone().into(),
       Some(LengthValue::from_px(viewport_extent / 4)),
       None,
       &mut state,
@@ -250,7 +250,7 @@ mod tests {
     let mut state = WmState::mock();
 
     set_window_size(
-      windows[0].clone().into(),
+      &windows[0].clone().into(),
       None,
       Some(LengthValue::from_px(300)),
       &mut state,

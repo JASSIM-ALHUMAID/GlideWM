@@ -73,7 +73,7 @@ mod tests {
         resize_window(&tile, width, height, &mut state).unwrap();
         let relative = windows[0].tiling_size();
         let (width, height) = delta(LengthValue::from_px(100));
-        set_window_size(tile, width, height, &mut state).unwrap();
+        set_window_size(&tile, width, height, &mut state).unwrap();
         assert!(
           (relative + windows[0].tiling_size() - 0.72).abs() < 0.00001
         );

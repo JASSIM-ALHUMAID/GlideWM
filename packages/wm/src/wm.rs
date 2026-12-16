@@ -599,7 +599,7 @@ impl WindowManager {
           if !window.has_custom_floating_placement() {
             if width.is_some() || height.is_some() {
               set_window_size(
-                window.clone(),
+                &window.clone(),
                 width.clone(),
                 height.clone(),
                 state,
@@ -743,7 +743,7 @@ impl WindowManager {
       InvokeCommand::Size(args) => {
         match subject_container.as_window_container() {
           Ok(window) => set_window_size(
-            window,
+            &window,
             args.width.clone(),
             args.height.clone(),
             state,

@@ -1865,7 +1865,7 @@ mod tests {
       Some(&moving),
     );
     assert!(late.position.is_none() && !late.needs_redraw);
-    assert!(take_cloak_calls().is_empty());
+    assert_eq!(take_cloak_calls(), Vec::<bool>::new());
   }
 
   #[test]
