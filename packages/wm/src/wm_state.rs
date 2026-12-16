@@ -284,12 +284,21 @@ impl WmState {
     workspaces
   }
 
-  pub fn windows(&self) -> Vec<WindowContainer> {
+  /// Iterates over all windows in the container tree, in tree order.
+  ///
+  /// Unlike [`WmState::windows`], this doesn't collect the windows, so
+  /// callers that stop at the first match don't walk the rest of the tree.
+  pub fn windows_iter(
+    &self,
+  ) -> impl Iterator<Item = WindowContainer> + '_ {
     self
       .root_container
       .descendants()
       .filter_map(|container| container.try_into().ok())
-      .collect()
+  }
+
+  pub fn windows(&self) -> Vec<WindowContainer> {
+    self.windows_iter().collect()
   }
 
   /// Gets the monitor that encompasses the largest portion of a given
@@ -427,13 +436,15 @@ impl WmState {
   }
 
   /// Gets window that corresponds to the given `NativeWindow`.
+  ///
+  /// Stops at the first match instead of collecting every window, since
+  /// this runs on every pointer move (see `handle_mouse_move`).
   pub fn window_from_native(
     &self,
     native_window: &NativeWindow,
   ) -> Option<WindowContainer> {
     self
-      .windows()
-      .into_iter()
+      .windows_iter()
       .find(|window| &*window.native() == native_window)
   }
 
@@ -645,7 +656,19 @@ impl WmState {
   /// Gets the currently focused container. This can either be a window or
   /// a workspace without any descendant windows.
   pub fn focused_container(&self) -> Option<Container> {
-    self.root_container.descendant_focus_order().next()
+    let mut current: Container = self.root_container.clone().into();
+
+    // Descend along the focus order instead of building the full
+    // descendant order, which would resolve every sibling of every level.
+    loop {
+      let next = current.child_focus_order().next()?;
+
+      if !next.has_children() {
+        return Some(next);
+      }
+
+      current = next;
+    }
   }
 
   /// Emits a WM event through an MSPC channel.

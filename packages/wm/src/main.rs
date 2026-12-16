@@ -6,7 +6,6 @@
   all(not(debug_assertions), target_os = "windows"),
   windows_subsystem = "windows"
 )]
-#![feature(iterator_try_collect)]
 
 #[cfg(target_os = "macos")]
 use std::io::IsTerminal;
@@ -19,6 +18,10 @@ use tracing_subscriber::{
   fmt::{self, writer::MakeWriterExt},
   layer::SubscriberExt,
 };
+use wm::{
+  ipc_server::IpcServer, sys_tray::SystemTray, user_config::UserConfig,
+  wm::WindowManager,
+};
 use wm_common::{AppCommand, InvokeCommand, Verbosity, WmEvent};
 #[cfg(target_os = "macos")]
 use wm_platform::DispatcherExtMacOs;
@@ -27,27 +30,6 @@ use wm_platform::{
   MouseEventKind, MouseListener, PlatformEvent, SingleInstance,
   WindowListener,
 };
-
-use crate::{
-  ipc_server::IpcServer, sys_tray::SystemTray, user_config::UserConfig,
-  wm::WindowManager,
-};
-
-mod animation;
-mod commands;
-mod events;
-mod ipc_server;
-mod layouts;
-mod models;
-mod pending_sync;
-mod sys_tray;
-mod traits;
-mod user_config;
-mod wm;
-mod wm_state;
-
-#[cfg(test)]
-mod test_utils;
 
 /// Main entry point for the application.
 ///
@@ -225,7 +207,7 @@ async fn start_wm(
         tracing::debug!("Received animation update: {:?}", update);
         wm.process_animation_update(update, &mut config)
       }
-      _ = animation_deadline_interval.tick() => {
+      _ = animation_deadline_interval.tick(), if wm.state.animations.has_pending_deadlines() => {
         wm.process_animation_deadlines(&mut config)
       },
       _ = cleanup_interval.tick() => {

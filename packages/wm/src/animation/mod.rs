@@ -1098,6 +1098,15 @@ impl Animations {
     self.send(WorkerCommand::DisplaysChanged);
   }
 
+  /// Whether any animation slot is in flight, i.e. whether a deadline can
+  /// be reached.
+  ///
+  /// The event loop only polls its deadline timer while this is true, so
+  /// an idle WM isn't woken every interval.
+  pub fn has_pending_deadlines(&self) -> bool {
+    !self.slots.is_empty()
+  }
+
   /// Gives up on animations that the worker hasn't reported progress on
   /// in time (e.g. because it's stuck), so that their windows aren't
   /// left hidden or unpositioned.

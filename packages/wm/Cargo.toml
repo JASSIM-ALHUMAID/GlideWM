@@ -49,6 +49,11 @@ wm-platform = { path = "../wm-platform" }
 shell-util = "0.0"
 
 [dev-dependencies]
-indoc = "2"
 bon = "3"
+criterion = "0.8"
+indoc = "2"
 wm-platform = { path = "../wm-platform", features = ["test_utils"] }
+
+[[bench]]
+name = "performance"
+harness = false

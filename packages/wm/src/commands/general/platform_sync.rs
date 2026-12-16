@@ -257,12 +257,23 @@ fn redraw_containers(
     windows
   };
 
-  // Get monitors by their optimal hide corner.
-  let hide_corners = state
-    .monitors_by_hide_corner()
-    .into_iter()
-    .map(|(monitor, hide_corner)| (monitor.id(), hide_corner))
-    .collect::<HashMap<_, _>>();
+  // Get monitors by their optimal hide corner. Only needed when hidden
+  // windows are placed in a corner, since cloak/hide don't use the
+  // corner.
+  let hide_corners =
+    if config.value.general.hide_method == HideMethod::PlaceInCorner {
+      state
+        .monitors_by_hide_corner()
+        .into_iter()
+        .map(|(monitor, hide_corner)| (monitor.id(), hide_corner))
+        .collect::<HashMap<_, _>>()
+    } else {
+      HashMap::new()
+    };
+
+  // Focused descendant of each workspace that windows are brought to the
+  // front in, resolved once instead of once per window.
+  let mut focused_descendants = HashMap::new();
 
   let ids_to_redraw = windows_to_redraw
     .iter()
@@ -288,9 +299,7 @@ fn redraw_containers(
       window.workspace().context("Window has no workspace.")?;
 
     let monitor = window.monitor().context("No monitor.")?;
-    let hide_corner = hide_corners
-      .get(&monitor.id())
-      .context("Monitor not found in hide corner map.")?;
+    let hide_corner = hide_corners.get(&monitor.id()).copied();
 
     // Whether the window should be shown above all other windows.
     let z_order = match window.state() {
@@ -301,10 +310,15 @@ fn redraw_containers(
         WindowZOrder::TopMost
       }
       _ if should_bring_to_front => {
-        let focused_descendant = workspace
-          .descendant_focus_order()
-          .next()
-          .and_then(|container| container.as_window_container().ok());
+        let focused_descendant = focused_descendants
+          .entry(workspace.id())
+          .or_insert_with(|| {
+            workspace
+              .descendant_focus_order()
+              .next()
+              .and_then(|container| container.as_window_container().ok())
+          })
+          .clone();
 
         if let Some(focused_descendant) = focused_descendant {
           if window.id() == focused_descendant.id() {
@@ -398,7 +412,7 @@ fn redraw_containers(
         if let Err(err) = reposition_window(
           window,
           &placement,
-          *hide_corner,
+          hide_corner,
           &z_order,
           is_visible,
           config,
@@ -423,7 +437,7 @@ fn redraw_containers(
           if let Err(err) = reposition_window(
             window,
             &placement,
-            *hide_corner,
+            hide_corner,
             &z_order,
             is_visible,
             config,
@@ -510,13 +524,15 @@ fn transition_display_state(
 fn reposition_window(
   window: &WindowContainer,
   placement: &layouts::WindowPlacement,
-  hide_corner: HideCorner,
+  hide_corner: Option<HideCorner>,
   // LINT: `z_order` is only used on Windows.
   #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
   z_order: &WindowZOrder,
   is_visible: bool,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
+  const VISIBLE_SLIVER: i32 = 1;
+
   let rect = placement.window_rect().clone();
 
   // For `HideMethod::PlaceInCorner`, we need to reposition hidden windows
@@ -524,7 +540,8 @@ fn reposition_window(
   if config.value.general.hide_method == HideMethod::PlaceInCorner
     && !is_visible
   {
-    const VISIBLE_SLIVER: i32 = 1;
+    let hide_corner =
+      hide_corner.context("No hide corner for monitor.")?;
 
     let monitor_rect = window
       .monitor()
