@@ -661,7 +661,12 @@ impl WmState {
     // Descend along the focus order instead of building the full
     // descendant order, which would resolve every sibling of every level.
     loop {
-      let next = current.child_focus_order().next()?;
+      let Some(next) = current.child_focus_order().next() else {
+        // A container without children (e.g. an empty workspace) is the
+        // focused one, unless it's the root itself.
+        return (current.id() != self.root_container.id())
+          .then_some(current);
+      };
 
       if !next.has_children() {
         return Some(next);
@@ -845,6 +850,80 @@ mod tests {
 
     assert!(state.workspace_config_override("1").is_some());
     assert!(state.workspace_config_override("2").is_none());
+  }
+
+  /// A monitor with the given workspaces attached, itself attached to the
+  /// state's root container.
+  fn mock_monitor(
+    state: &mut WmState,
+    workspaces: Vec<crate::models::Workspace>,
+  ) -> crate::models::Monitor {
+    use crate::{commands::container::attach_container, models::Monitor};
+
+    let monitor = Monitor::mock().workspaces(workspaces).call();
+
+    attach_container(
+      &monitor.clone().into(),
+      &state.root_container.clone().into(),
+      None,
+    )
+    .unwrap();
+
+    monitor
+  }
+
+  #[test]
+  fn focused_container_of_an_empty_workspace_is_the_workspace() {
+    let mut state = WmState::mock();
+    let workspace = crate::models::Workspace::mock().call();
+
+    mock_monitor(&mut state, vec![workspace.clone()]);
+
+    assert_eq!(
+      state.focused_container().unwrap().id(),
+      workspace.id(),
+      "An empty workspace has no descendant window to be focused."
+    );
+  }
+
+  #[test]
+  fn focused_container_matches_the_descendant_focus_order() {
+    let mut state = WmState::mock();
+    let workspace = crate::models::Workspace::mock().call();
+
+    mock_monitor(&mut state, vec![workspace.clone()]);
+
+    // A split nested in the workspace, plus a direct window, so the
+    // descent has to go through more than one level.
+    let split = crate::models::SplitContainer::mock()
+      .tiling_containers(vec![
+        crate::models::TilingWindow::mock().call().into(),
+        crate::models::TilingWindow::mock().call().into(),
+      ])
+      .call();
+
+    for container in [
+      split.into(),
+      crate::models::TilingWindow::mock().call().into(),
+    ] {
+      crate::commands::container::attach_container(
+        &container,
+        &workspace.clone().into(),
+        None,
+      )
+      .unwrap();
+    }
+
+    // The descending implementation must agree with the full traversal it
+    // replaced, for whatever the focus order currently is.
+    let expected = state.root_container.descendant_focus_order().next();
+    let focused = state.focused_container();
+
+    assert_eq!(
+      focused.as_ref().map(CommonGetters::id),
+      expected.as_ref().map(CommonGetters::id)
+    );
+    assert!(focused.unwrap().as_window_container().is_ok());
   }
 
   #[test]
