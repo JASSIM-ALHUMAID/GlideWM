@@ -1,0 +1,45 @@
+name: Windows checks
+
+on:
+  push:
+    branches:
+      - my-glide
+      - codex/phase-1-reliability
+  pull_request:
+    branches:
+      - my-glide
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install the repository's Rust toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Test the WM, CLI, shared models and watcher
+        run: cargo test --locked -p wm -p wm-cli -p wm-common -p wm-watcher
+
+      - name: Test recovery geometry on the platform test thread
+        run: cargo test --locked -p wm-platform --test test -- recovery --test-threads=1
+
+      - name: Build matching Windows binaries
+        run: cargo build --release --locked -p wm -p wm-watcher -p wm-cli
+
+      - name: Upload portable binaries for manual testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlideWM-Windows-x64
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            target/release/glidewm.exe
+            target/release/glidewm-watcher.exe
+            target/release/glidewm-cli.exe
