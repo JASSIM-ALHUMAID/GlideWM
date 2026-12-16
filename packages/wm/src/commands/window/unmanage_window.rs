@@ -31,6 +31,10 @@ pub fn unmanage_window(
 
   detach_container(window.clone().into())?;
 
+  // Do not bring back a window that closed itself to the tray.
+  #[cfg(target_os = "windows")]
+  wm_platform::recovery::forget(&window.native());
+
   // After detaching the container, flatten any redundant split containers.
   // For example, in the layout V[1 H[2]] where container 1 is detached to
   // become V[H[2]], this will then need to be flattened to V[2].

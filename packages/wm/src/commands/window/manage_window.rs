@@ -56,6 +56,16 @@ pub fn manage_window(
   )?;
 
   if let Some(window) = updated_window {
+    // Leave windows alone if we cannot register them for recovery.
+    #[cfg(target_os = "windows")]
+    {
+      let registration = wm_platform::recovery::track(&window.native());
+      if let Err(err) = registration {
+        warn!("Skipping window without recovery support: {err}");
+        return super::ignore_window(window, state);
+      }
+    }
+
     info!("New window managed: {window}");
 
     // Mark the window so that it's animated when it's first shown. The

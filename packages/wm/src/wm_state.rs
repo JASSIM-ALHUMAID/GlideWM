@@ -10,8 +10,6 @@ use wm_common::{
 use wm_platform::{
   Direction, Dispatcher, Display, NativeWindow, Point, Rect,
 };
-#[cfg(target_os = "windows")]
-use wm_platform::{NativeWindowWindowsExt, OpacityValue};
 
 use crate::{
   animation::Animations,
@@ -745,26 +743,17 @@ impl Drop for WmState {
     let managed_windows = self.windows();
 
     for window in &managed_windows {
-      // Redraw windows to their intended positions. On macOS, this will
-      // unhide windows that are on other workspaces.
+      self.animations.release_window(window);
+
+      #[cfg(target_os = "windows")]
+      wm_platform::recovery::restore(&window.native(), std::process::id());
+
+      // On macOS, redraw to unhide windows from other workspaces.
+      #[cfg(target_os = "macos")]
       if let Ok(rect) = window.to_rect() {
         if let Err(err) = window.native().set_frame(&rect) {
           warn!("Failed to redraw window on cleanup: {:?}", err);
         }
-      }
-
-      // Reset any effects on Windows.
-      #[cfg(target_os = "windows")]
-      {
-        if let Err(err) = window.native().show() {
-          warn!("Failed to show window: {:?}", err);
-        }
-
-        let _ = window.native().set_taskbar_visibility(true);
-        let _ = window.native().set_border_color(None);
-        let _ = window
-          .native()
-          .set_transparency(&OpacityValue::from_alpha(u8::MAX));
       }
     }
   }

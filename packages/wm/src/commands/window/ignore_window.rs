@@ -18,8 +18,20 @@ pub fn ignore_window(
   // Create iterator of parent, grandparent, and great-grandparent.
   let ancestors = window.ancestors().take(3).collect::<Vec<_>>();
 
-  state.ignored_windows.push(window.native().clone());
+  state.animations.release_window(&window);
   detach_container(window.clone().into())?;
+  state.ignored_windows.push(window.native().clone());
+
+  // Initial ignore rules run before registration. Only restore and
+  // notify subscribers for a previously managed window.
+  #[cfg(target_os = "windows")]
+  if wm_platform::recovery::is_tracked(&window.native()) {
+    wm_platform::recovery::restore(&window.native(), std::process::id());
+    state.emit_event(wm_common::WmEvent::WindowUnmanaged {
+      unmanaged_id: window.id(),
+      unmanaged_handle: window.native().id().0,
+    });
+  }
 
   // After detaching the container, flatten any redundant split containers.
   // For example, in the layout V[1 H[2]] where container 1 is detached to

@@ -671,11 +671,9 @@ fn set_window_visibility(
   config: &UserConfig,
 ) -> anyhow::Result<()> {
   if config.value.general.hide_method == HideMethod::Cloak {
-    window.native().set_cloaked(!is_visible)?;
-  } else if is_visible {
-    window.native().show()?;
+    wm_platform::recovery::set_cloaked(&window.native(), !is_visible)?;
   } else {
-    window.native().hide()?;
+    wm_platform::recovery::set_hidden(&window.native(), !is_visible)?;
   }
 
   Ok(())

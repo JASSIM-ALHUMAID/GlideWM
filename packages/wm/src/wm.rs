@@ -892,7 +892,7 @@ impl WindowManager {
     config: &mut UserConfig,
     ipc_server: &mut IpcServer,
   ) {
-    // Pausing suppresses ordinary events. The watcher must still
+    // Pausing suppresses ordinary events. Subscribers must still
     // receive the exit notification and shutdown commands must run.
     if self.state.is_paused {
       self.state.pending_sync.clear();

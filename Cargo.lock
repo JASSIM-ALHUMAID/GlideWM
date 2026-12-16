@@ -3400,13 +3400,9 @@ name = "wm-watcher"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "serde_json",
  "tauri-winres",
- "tokio",
  "tracing",
  "tracing-subscriber",
- "wm-common",
- "wm-ipc-client",
  "wm-platform",
 ]
 

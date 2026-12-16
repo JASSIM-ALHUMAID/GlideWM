@@ -1303,9 +1303,10 @@ pub fn is_cloaked_by_external_animation(
 /// Cloaks or uncloaks the window with the given handle.
 #[cfg(target_os = "windows")]
 fn set_cloaked(handle: WindowId, cloaked: bool) -> anyhow::Result<()> {
-  use wm_platform::{NativeWindow, NativeWindowWindowsExt};
+  use wm_platform::{recovery, NativeWindow};
 
-  Ok(NativeWindow::from_handle(handle.0).set_cloaked(cloaked)?)
+  let window = NativeWindow::from_handle(handle.0);
+  Ok(recovery::set_cloaked(&window, cloaked)?)
 }
 
 /// No-op on platforms without animations.
@@ -1817,6 +1818,23 @@ mod tests {
       },
       Some(window),
     );
+  }
+
+  #[test]
+  fn ignoring_an_animated_window_releases_its_cloak() {
+    let (mut animations, mut rx) = animations();
+    let moving = window(&mut animations);
+    animations.cloak = recording_cloak;
+    let sequence = start_move(&mut animations, &mut rx, &moving);
+    cover(&mut animations, &moving, sequence);
+
+    let mut state = crate::wm_state::WmState::mock();
+    state.animations = animations;
+    crate::commands::window::ignore_window(moving.clone(), &mut state)
+      .unwrap();
+    assert!(moving.is_detached());
+    assert!(!state.animations.owns_cloak(moving.id()));
+    assert_eq!(take_cloak_calls(), vec![true, false]);
   }
 
   #[test]

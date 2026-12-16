@@ -1031,6 +1031,17 @@ impl From<NativeWindow> for crate::NativeWindow {
 pub(crate) fn visible_windows(
   _: &Dispatcher,
 ) -> crate::Result<Vec<crate::NativeWindow>> {
+  Ok(
+    top_level_windows()?
+      .into_iter()
+      .filter(|window| window.is_visible().unwrap_or(false))
+      .collect(),
+  )
+}
+
+/// Includes hidden and cloaked windows for crash recovery.
+pub(crate) fn top_level_windows(
+) -> crate::Result<Vec<crate::NativeWindow>> {
   let mut handles: Vec<isize> = Vec::new();
 
   #[allow(clippy::items_after_statements)]
@@ -1040,7 +1051,7 @@ pub(crate) fn visible_windows(
   ) -> BOOL {
     let handles = data.0 as *mut Vec<isize>;
     // SAFETY: `data` was created from the `Vec` borrowed in
-    // `visible_windows`, which stays alive and exclusively borrowed while
+    // `top_level_windows`, which stays alive and exclusively borrowed while
     // `EnumWindows` runs this callback synchronously on the same thread.
     unsafe { (*handles).push(handle.0) };
     true.into()
@@ -1059,7 +1070,6 @@ pub(crate) fn visible_windows(
     handles
       .into_iter()
       .map(NativeWindow::new)
-      .filter(|window| window.is_visible().unwrap_or(false))
       .map(Into::into)
       .collect(),
   )

@@ -127,10 +127,6 @@ async fn start_wm(
   // Add application icon to system tray.
   let mut tray = SystemTray::new(&config.path, dispatcher.clone())?;
 
-  let mut wm = WindowManager::new(&mut config, dispatcher.clone())?;
-
-  let mut ipc_server = IpcServer::start().await?;
-
   // On Windows, start watcher process for restoring hidden windows on
   // crash. macOS' hidden windows are always accessible.
   #[cfg(target_os = "windows")]
@@ -142,6 +138,10 @@ async fn start_wm(
         .unwrap_or_default()
     );
   }
+
+  let mut wm = WindowManager::new(&mut config, dispatcher.clone())?;
+
+  let mut ipc_server = IpcServer::start().await?;
 
   // On macOS, update the current process' PATH variable so that
   // `shell-exec` can resolve programs defined in the shell's PATH. Skip if
@@ -363,6 +363,7 @@ fn start_watcher_process() -> anyhow::Result<tokio::process::Child, Error>
     .join("glidewm-watcher");
 
   Command::new(&watcher_path)
+    .arg(std::process::id().to_string())
     .spawn()
     .context("Failed to start watcher process.")
 }

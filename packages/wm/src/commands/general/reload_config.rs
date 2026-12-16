@@ -1,7 +1,7 @@
 use anyhow::Context;
 use tracing::{info, warn};
 #[cfg(target_os = "windows")]
-use wm_common::{HideMethod, ParsedConfig};
+use wm_common::ParsedConfig;
 use wm_common::{WindowRuleEvent, WmEvent};
 #[cfg(target_os = "windows")]
 use wm_platform::NativeWindowWindowsExt;
@@ -48,13 +48,11 @@ pub fn reload_config(
   #[cfg(target_os = "windows")]
   update_window_effects(&old_config, state, config)?;
 
-  // Ensure all windows are shown when hide method is changed.
+  // Remove the old hide method before the next full redraw.
   #[cfg(target_os = "windows")]
-  if old_config.general.hide_method != config.value.general.hide_method
-    && config.value.general.hide_method == HideMethod::Cloak
-  {
+  if old_config.general.hide_method != config.value.general.hide_method {
     for window in state.windows() {
-      let _ = window.native().show();
+      wm_platform::recovery::reveal(&window.native(), std::process::id());
     }
   }
 
