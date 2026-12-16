@@ -1,11 +1,7 @@
 use wm_platform::LengthValue;
 
-use super::set_window_size;
-use crate::{
-  models::WindowContainer,
-  traits::{CommonGetters, PositionGetters, TilingSizeGetters},
-  wm_state::WmState,
-};
+use super::set_window_size::{apply_size, SizeChange};
+use crate::{models::WindowContainer, wm_state::WmState};
 
 pub fn resize_window(
   window: &WindowContainer,
@@ -13,82 +9,96 @@ pub fn resize_window(
   height_delta: Option<LengthValue>,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
-  let window_rect = window.to_rect()?;
-
-  let target_width = match width_delta {
-    Some(delta) => {
-      let parent_width = match window.as_tiling_container() {
-        Ok(tiling_window) => tiling_window
-          .container_to_resize(true)?
-          .and_then(|container| container.parent())
-          .and_then(|parent| {
-            parent.to_rect().ok().map(|rect| rect.width())
-          })
-          .and_then(|parent_width| {
-            let (horizontal_gap, _) = tiling_window.inner_gaps().ok()?;
-
-            #[allow(
-              clippy::cast_possible_wrap,
-              clippy::cast_possible_truncation
-            )]
-            Some(
-              parent_width
-                - horizontal_gap
-                  * tiling_window.tiling_siblings().count() as i32,
-            )
-          }),
-        _ => window.parent().and_then(|parent| {
-          parent.to_rect().ok().map(|rect| rect.width())
-        }),
-      };
-
-      parent_width.map(|parent_width| {
-        window_rect.width() + delta.to_px(parent_width, None)
-      })
-    }
-    _ => None,
-  };
-
-  let target_height = match height_delta {
-    Some(delta) => {
-      let parent_height = match window.as_tiling_container() {
-        Ok(tiling_window) => tiling_window
-          .container_to_resize(false)?
-          .and_then(|container| container.parent())
-          .and_then(|parent| {
-            parent.to_rect().ok().map(|rect| rect.height())
-          })
-          .and_then(|parent_height| {
-            let (_, vertical_gap) = tiling_window.inner_gaps().ok()?;
-
-            #[allow(
-              clippy::cast_possible_wrap,
-              clippy::cast_possible_truncation
-            )]
-            Some(
-              parent_height
-                - vertical_gap
-                  * tiling_window.tiling_siblings().count() as i32,
-            )
-          }),
-        _ => window.parent().and_then(|parent| {
-          parent.to_rect().ok().map(|rect| rect.height())
-        }),
-      };
-
-      parent_height.map(|parent_height| {
-        window_rect.height() + delta.to_px(parent_height, None)
-      })
-    }
-    _ => None,
-  };
-
-  set_window_size(
-    window.clone(),
-    target_width.map(LengthValue::from_px),
-    target_height.map(LengthValue::from_px),
+  apply_size(
+    window,
+    width_delta.map(SizeChange::By),
+    height_delta.map(SizeChange::By),
     state,
-  )?;
+  )
+}
 
-  Ok(())
+#[cfg(test)]
+mod tests {
+  use wm_common::{GapsConfig, ScrollConfig, TilingDirection};
+  use wm_platform::LengthUnit;
+
+  use super::*;
+  use crate::{
+    commands::window::set_window_size,
+    layouts,
+    models::{Monitor, SplitContainer, TilingWindow, Workspace},
+    test_utils::mock_scrolling_workspace,
+    traits::{PositionGetters, TilingSizeGetters},
+  };
+
+  fn two_percent() -> LengthValue {
+    LengthValue { amount: 0.02, unit: LengthUnit::Percentage }
+  }
+
+  #[test]
+  fn a_long_strip_resizes_like_a_short_one() {
+    for axis in [TilingDirection::Horizontal, TilingDirection::Vertical] {
+      let gaps = GapsConfig {
+        inner_gap: LengthValue::from_px(20),
+        ..GapsConfig::default()
+      };
+      for count in [2, 11, 51] {
+        let (workspace, windows) = mock_scrolling_workspace(
+          axis, count, 0.7, &gaps, ScrollConfig::default(),
+        );
+        let mut state = WmState::mock();
+        let tile = windows[0].clone().into();
+        let horizontal = axis == TilingDirection::Horizontal;
+        let extent = layouts::scrolling::viewport_extent(&workspace).unwrap();
+        let delta = |value| {
+          if horizontal { (Some(value), None) } else { (None, Some(value)) }
+        };
+        let (width, height) = delta(two_percent());
+        resize_window(&tile, width, height, &mut state).unwrap();
+        assert!((windows[0].tiling_size() - 0.72).abs() < 0.00001);
+        assert!((windows[1].tiling_size() - 0.70).abs() < 0.00001);
+        let (width, height) = delta(LengthValue::from_px(-100));
+        resize_window(&tile, width, height, &mut state).unwrap();
+        let relative = windows[0].tiling_size();
+        let (width, height) = delta(LengthValue::from_px(100));
+        set_window_size(tile, width, height, &mut state).unwrap();
+        assert!((relative + windows[0].tiling_size() - 0.72).abs() < 0.00001);
+        #[allow(clippy::cast_precision_loss)]
+        let expected = 0.72 - 100.0 / extent as f32;
+        assert!((relative - expected).abs() < 0.00001);
+      }
+    }
+  }
+
+  #[test]
+  fn resizing_a_nested_window_uses_the_outer_splits_siblings() {
+    let gaps = GapsConfig {
+      inner_gap: LengthValue::from_px(20),
+      ..GapsConfig::default()
+    };
+    let leaf = TilingWindow::mock().gaps_config(gaps.clone()).call();
+    let group = SplitContainer::mock()
+      .tiling_direction(TilingDirection::Vertical)
+      .gaps_config(gaps.clone())
+      .tiling_containers(vec![
+        leaf.clone().into(),
+        TilingWindow::mock().call().into(),
+        TilingWindow::mock().call().into(),
+      ])
+      .call();
+    let workspace = Workspace::mock()
+      .gaps_config(gaps)
+      .tiling_containers(vec![
+        group.clone().into(),
+        TilingWindow::mock().call().into(),
+      ])
+      .call();
+    let _monitor = Monitor::mock().workspaces(vec![workspace]).call();
+    let before = group.to_rect().unwrap().width();
+    resize_window(
+      &leaf.into(), Some(LengthValue::from_px(40)), None, &mut WmState::mock(),
+    )
+    .unwrap();
+    assert_eq!(group.to_rect().unwrap().width(), before + 40);
+  }
 }

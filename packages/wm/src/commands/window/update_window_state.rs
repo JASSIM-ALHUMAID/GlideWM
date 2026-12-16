@@ -1,10 +1,10 @@
 use anyhow::Context;
 use tracing::{info, warn};
-use wm_common::WindowState;
+use wm_common::{WindowState, WorkspaceLayout};
 
 use crate::{
   commands::container::{move_container_within_tree, replace_container},
-  layouts,
+  layouts::{self, InsertionPlan},
   models::{Container, InsertionTarget, WindowContainer},
   traits::{CommonGetters, TilingSizeGetters, WindowGetters},
   user_config::UserConfig,
@@ -48,80 +48,88 @@ fn set_tiling(
   let workspace =
     window.workspace().context("Window has no workspace.")?;
 
-  // Check whether insertion target is still valid.
-  let insertion_target =
-    window.insertion_target().filter(|insertion_target| {
-      insertion_target
-        .target_parent
-        .workspace()
-        .is_some_and(|workspace| workspace.is_displayed())
-    });
+  // A saved slot must still belong to this workspace and use the same
+  // sizing rules. A BSP split may have filled up since fullscreen began.
+  let saved = window.insertion_target().filter(|slot| {
+    let parent = &slot.target_parent;
+    if parent.workspace().map(|ws| ws.id()) != Some(workspace.id())
+      || layouts::layout_of_container(parent) != slot.layout
+    {
+      return false;
+    }
 
-  // Get the position in the tree to insert the new tiling window. This
-  // will be the window's previous tiling position if it has one, or
-  // instead beside the last focused tiling window in the workspace.
-  let (target_parent, target_index) = insertion_target
-    .as_ref()
-    .map(|insertion_target| {
-      (
-        insertion_target.target_parent.clone(),
-        insertion_target.target_index,
-      )
-    })
-    // Fallback to the last focused tiling window within the workspace.
-    .or_else(|| {
-      let focused_window = workspace
-        .descendant_focus_order()
-        .find(Container::is_tiling_window)?;
+    match (slot.layout, parent) {
+      (WorkspaceLayout::Bsp, Container::Workspace(_)) => {
+        parent.tiling_children().next().is_none()
+      }
+      (WorkspaceLayout::Bsp, Container::Split(_)) => {
+        parent.tiling_children().count() < 2
+      }
+      _ => true,
+    }
+  });
 
-      Some((focused_window.parent()?, focused_window.index() + 1))
-    })
-    // Default to inserting at the end of the workspace.
-    .unwrap_or((workspace.clone().into(), workspace.child_count()));
+  let plan = if let Some(slot) = &saved {
+    InsertionPlan::Child {
+      parent: slot.target_parent.clone(),
+      index: slot.target_index,
+    }
+  } else {
+    // Ask the destination layout before replacing the floating window.
+    // Otherwise BSP can pick that very window as its own split sibling.
+    layouts::insertion_target_for(
+      &WindowState::Tiling,
+      &window.clone().into(),
+      &workspace,
+    )?
+  };
 
   let tiling_window = window.to_tiling(config.value.gaps.clone());
+  let tile: Container = tiling_window.clone().into();
 
-  // Replace the original window with the created tiling window.
-  replace_container(
-    &tiling_window.clone().into(),
-    &window.parent().context("No parent.")?,
-    window.index(),
-  )?;
+  plan.insert_with(|parent, index| {
+    let source = window.parent().context("No parent.")?;
+    let old_index = window.index();
+    // A fresh plan counted the floating placeholder. Saved indices
+    // already refer to the old tile's final slot.
+    let index = if saved.is_none() && source == *parent && old_index < index {
+      index - 1
+    } else {
+      index
+    };
 
-  move_container_within_tree(
-    &tiling_window.clone().into(),
-    &target_parent,
-    target_index,
-    state,
-  )?;
+    replace_container(&tile, &source, old_index)?;
+    move_container_within_tree(&tile, parent, index, state)
+  })?;
 
-  #[allow(clippy::cast_precision_loss)]
-  if let Some(insertion_target) = &insertion_target {
-    let size_scale = (insertion_target.prev_sibling_count + 1) as f32
-      / (tiling_window.tiling_siblings().count() + 1) as f32;
-
-    // Scale the window's previous size based on the current number of
-    // siblings. E.g. if the window was 0.5 with 1 sibling, and now has 2
-    // siblings, scale to 0.5 * (2/3) to maintain proportional sizing.
-    let target_size = insertion_target.prev_tiling_size * size_scale;
+  let parent = tile.parent().context("No tiling parent.")?;
+  if let Some(slot) = saved {
+    // Direct strip items use viewport fractions. Only shared splits
+    // scale their sizes when the number of siblings changes.
+    #[allow(clippy::cast_precision_loss)]
+    let scale = if slot.layout == WorkspaceLayout::Scrolling {
+      1.0
+    } else {
+      (slot.prev_sibling_count + 1) as f32
+        / (tiling_window.tiling_siblings().count() + 1) as f32
+    };
     layouts::resize_tiling_container(
       &tiling_window.clone().into(),
-      target_size,
+      slot.prev_tiling_size * scale,
+    );
+  } else if layouts::layout_of_container(&parent) == WorkspaceLayout::Scrolling {
+    layouts::on_child_attached(
+      &tiling_window.clone().into(),
+      &parent,
+      layouts::ChildOrigin::NewWindow,
     );
   }
 
-  // While the window was non-tiling (e.g. fullscreen), the strip of a
-  // scrolling workspace was shorter, which may have clamped the scroll
-  // offset. The rescroll is deferred to the sync, so that it applies to
-  // the final tree (e.g. after a drag-drop moves the window again).
-  let target_workspace = tiling_window
-    .workspace()
-    .context("Window has no workspace.")?;
-
+  // A new group, or a restored strip item, may shift every later item.
   state
     .pending_sync
-    .queue_containers_to_redraw(target_parent.tiling_children())
-    .queue_workspace_to_rescroll(target_workspace)
+    .queue_containers_to_redraw(workspace.tiling_children())
+    .queue_workspace_to_rescroll(workspace.clone())
     .queue_workspace_to_reorder(workspace);
 
   Ok(tiling_window.into())
@@ -179,6 +187,7 @@ fn set_non_tiling(
         target_state.clone(),
         Some(InsertionTarget {
           target_parent: parent.clone(),
+          layout: layouts::layout_of_container(&parent),
           target_index: window.index(),
           prev_tiling_size: window.tiling_size(),
           prev_sibling_count: window.tiling_siblings().count(),
@@ -229,7 +238,7 @@ mod tests {
       },
       workspace::update_scroll_position,
     },
-    models::{TilingWindow, Workspace},
+    models::{Monitor, NonTilingWindow, SplitContainer, TilingWindow, Workspace},
     test_utils::mock_scrolling_workspace,
   };
 
@@ -289,6 +298,78 @@ mod tests {
 
     update_window_state(fullscreen, WindowState::Tiling, state, &config)
       .unwrap()
+  }
+
+  #[test]
+  fn fullscreen_preserves_fraction_after_another_item_opens() {
+    for axis in [TilingDirection::Horizontal, TilingDirection::Vertical] {
+      let (mut state, workspace, windows) = setup(axis, 1);
+      windows[1].set_tiling_size(0.7);
+      let config = UserConfig::mock();
+      let fullscreen = update_window_state(
+        windows[1].clone().into(),
+        WindowState::Fullscreen(FullscreenStateConfig::default()),
+        &mut state,
+        &config,
+      )
+      .unwrap();
+      attach_container(
+        &TilingWindow::mock().call().into(),
+        &workspace.clone().into(),
+        None,
+      )
+      .unwrap();
+      let restored = update_window_state(
+        fullscreen, WindowState::Tiling, &mut state, &config,
+      )
+      .unwrap();
+      let tile = restored.as_tiling_container().unwrap();
+      assert_eq!(tile.index(), 1);
+      assert!((tile.tiling_size() - 0.7).abs() < f32::EPSILON);
+      assert_eq!(workspace.tiling_children().count(), 4);
+    }
+  }
+
+  #[test]
+  fn floating_window_splits_a_leaf_in_native_and_retained_bsp() {
+    for retained in [false, true] {
+      let first = TilingWindow::mock().call();
+      let second = TilingWindow::mock().call();
+      let pair = SplitContainer::mock()
+        .tiling_containers(vec![first.into(), second.into()])
+        .call();
+      let floating = NonTilingWindow::mock().call();
+      let workspace = Workspace::mock()
+        .layout(WorkspaceLayout::Bsp)
+        .tiling_containers(vec![pair.clone().into()])
+        .non_tiling_windows(vec![floating.clone()])
+        .call();
+      if retained {
+        workspace.retain_strip();
+        pair.set_layout_group(Some(WorkspaceLayout::Bsp));
+      }
+      let monitor = Monitor::mock()
+        .workspaces(vec![workspace.clone()])
+        .call();
+      let mut state = WmState::mock();
+      attach_container(
+        &monitor.into(), &state.root_container.clone().into(), None,
+      )
+      .unwrap();
+      set_focused_descendant(&floating.clone().into(), None);
+      let tile = update_window_state(
+        floating, WindowState::Tiling, &mut state, &UserConfig::mock(),
+      )
+      .unwrap();
+      assert_eq!(workspace.tiling_children().count(), 1);
+      assert_eq!(pair.child_count(), 2);
+      let parent = tile.parent().unwrap();
+      assert_ne!(parent.id(), pair.id());
+      assert_eq!(parent.child_count(), 2);
+      assert_eq!(state.windows().len(), 3);
+      assert_eq!(state.focused_container().unwrap().id(), tile.id());
+      assert_eq!(pair.is_layout_group(), retained);
+    }
   }
 
   #[test]

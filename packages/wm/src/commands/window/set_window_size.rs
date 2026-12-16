@@ -15,52 +15,61 @@ use crate::{
 const MIN_FLOATING_WIDTH: i32 = 250;
 const MIN_FLOATING_HEIGHT: i32 = 140;
 
+pub(super) enum SizeChange {
+  To(LengthValue),
+  By(LengthValue),
+}
+
+impl SizeChange {
+  fn pixels(self, reference: i32, current: i32) -> i32 {
+    match self {
+      Self::To(length) => length.to_px(reference, None),
+      Self::By(delta) => current.saturating_add(delta.to_px(reference, None)),
+    }
+  }
+}
+
 pub fn set_window_size(
   window: WindowContainer,
   target_width: Option<LengthValue>,
   target_height: Option<LengthValue>,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
+  apply_size(
+    &window,
+    target_width.map(SizeChange::To),
+    target_height.map(SizeChange::To),
+    state,
+  )
+}
+
+pub(super) fn apply_size(
+  window: &WindowContainer,
+  width: Option<SizeChange>,
+  height: Option<SizeChange>,
+  state: &mut WmState,
+) -> anyhow::Result<()> {
   match window {
-    WindowContainer::TilingWindow(window) => {
-      set_tiling_window_size(&window, target_width, target_height, state)?;
+    WindowContainer::TilingWindow(tile) => {
+      if let Some(change) = width {
+        set_tiling_window_length(tile, change, true, state)?;
+      }
+      if let Some(change) = height {
+        set_tiling_window_length(tile, change, false, state)?;
+      }
     }
     WindowContainer::NonTilingWindow(window) => {
       if matches!(window.state(), WindowState::Floating(_)) {
-        set_floating_window_size(
-          &window,
-          target_width,
-          target_height,
-          state,
-        )?;
+        set_floating_window_size(window, width, height, state)?;
       }
     }
   }
-
   Ok(())
 }
 
-fn set_tiling_window_size(
-  window: &TilingWindow,
-  target_width: Option<LengthValue>,
-  target_height: Option<LengthValue>,
-  state: &mut WmState,
-) -> anyhow::Result<()> {
-  if let Some(target_width) = target_width {
-    set_tiling_window_length(window, &target_width, true, state)?;
-  }
-
-  if let Some(target_height) = target_height {
-    set_tiling_window_length(window, &target_height, false, state)?;
-  }
-
-  Ok(())
-}
-
-/// Updates either the width or height of a tiling window.
 fn set_tiling_window_length(
   window: &TilingWindow,
-  target_length: &LengthValue,
+  change: SizeChange,
   is_width_resize: bool,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
@@ -82,32 +91,47 @@ fn set_tiling_window_length(
       _ => None,
     };
 
-    #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
     let parent_length = if let Some(reference) = viewport_reference {
       reference
     } else {
       let (horizontal_gap, vertical_gap) =
         container_to_resize.inner_gaps()?;
-
-      if is_width_resize {
-        parent.to_rect()?.width()
-          - horizontal_gap * window.tiling_siblings().count() as i32
+      let siblings = i32::try_from(container_to_resize.tiling_siblings().count())?;
+      let rect = parent.to_rect()?;
+      let (extent, gap) = if is_width_resize {
+        (rect.width(), horizontal_gap)
       } else {
-        parent.to_rect()?.height()
-          - vertical_gap * window.tiling_siblings().count() as i32
+        (rect.height(), vertical_gap)
+      };
+      extent.saturating_sub(gap.saturating_mul(siblings))
+    };
+
+    if parent_length <= 0 {
+      return Ok(());
+    }
+
+    // Keep percentages in fractional space, including repeated small
+    // steps. Pixel deltas use the same reference as absolute lengths.
+    let tiling_size = match change {
+      SizeChange::To(length) => length.to_percentage(parent_length),
+      SizeChange::By(delta) => {
+        container_to_resize.tiling_size() + delta.to_percentage(parent_length)
       }
     };
 
-    // Convert the target length to a tiling size.
-    let tiling_size = target_length.to_percentage(parent_length);
-
     // Skip the resize if the window is already at the target size.
-    if container_to_resize.tiling_size() - tiling_size != 0. {
+    if (container_to_resize.tiling_size() - tiling_size).abs() > f32::EPSILON {
       layouts::resize_tiling_container(&container_to_resize, tiling_size);
 
       state
         .pending_sync
         .queue_containers_to_redraw(parent.tiling_children());
+
+      if let Container::Workspace(workspace) = parent {
+        if viewport_reference.is_some() {
+          state.pending_sync.queue_workspace_to_rescroll(workspace);
+        }
+      }
     }
   }
 
@@ -116,8 +140,8 @@ fn set_tiling_window_length(
 
 fn set_floating_window_size(
   window: &NonTilingWindow,
-  target_width: Option<LengthValue>,
-  target_height: Option<LengthValue>,
+  target_width: Option<SizeChange>,
+  target_height: Option<SizeChange>,
   state: &mut WmState,
 ) -> anyhow::Result<()> {
   let monitor = window.monitor().context("No monitor")?;
@@ -139,7 +163,7 @@ fn set_floating_window_size(
     };
 
   let target_width_px = target_width
-    .map(|target_width| target_width.to_px(monitor_rect.width(), None));
+    .map(|change| change.pixels(monitor_rect.width(), window_rect.width()));
 
   let new_width = length_with_clamp(
     target_width_px,
@@ -148,7 +172,7 @@ fn set_floating_window_size(
   );
 
   let target_height_px = target_height
-    .map(|target_height| target_height.to_px(monitor_rect.height(), None));
+    .map(|change| change.pixels(monitor_rect.height(), window_rect.height()));
 
   let new_height = length_with_clamp(
     target_height_px,

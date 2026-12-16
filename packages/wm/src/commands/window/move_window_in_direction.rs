@@ -540,6 +540,52 @@ mod tests {
   }
 
   #[test]
+  fn moving_focus_twice_tracks_the_strip_but_manual_scroll_sticks() {
+    use crate::commands::workspace::{
+      scroll_workspace, update_scroll_position,
+    };
+
+    for (axis, next, back) in [
+      (TilingDirection::Vertical, Direction::Down, Direction::Up),
+      (TilingDirection::Horizontal, Direction::Right, Direction::Left),
+    ] {
+      let (workspace, windows) = mock_scrolling_workspace(
+        axis, 4, 0.7, &GapsConfig::default(), ScrollConfig::default(),
+      );
+      let mut state = WmState::mock();
+      attach_container(
+        &workspace.monitor().unwrap().into(),
+        &state.root_container.clone().into(),
+        None,
+      )
+      .unwrap();
+      let focused = windows[0].clone().into();
+      set_focused_descendant(&focused, None);
+
+      for index in 1..=2 {
+        move_window_in_direction(
+          windows[0].clone().into(), &next, &mut state, &UserConfig::mock(),
+        )
+        .unwrap();
+        update_scroll_position(&focused, &mut state).unwrap();
+        assert_eq!(windows[0].index(), index);
+        let frame = windows[0].to_rect().unwrap();
+        let area = workspace.to_rect().unwrap();
+        assert!(frame.intersection_area(&area) > 0);
+        assert!(workspace.scroll_offset() > 0);
+        state.pending_sync.clear();
+      }
+
+      let before = workspace.scroll_offset();
+      scroll_workspace(&workspace, &back, None, &mut state).unwrap();
+      let after = workspace.scroll_offset();
+      assert!(after < before);
+      update_scroll_position(&focused, &mut state).unwrap();
+      assert_eq!(workspace.scroll_offset(), after);
+    }
+  }
+
+  #[test]
   fn cross_axis_move_keeps_scroll_axis() {
     let (workspace, windows) = mock_scrolling_workspace(
       TilingDirection::Horizontal,

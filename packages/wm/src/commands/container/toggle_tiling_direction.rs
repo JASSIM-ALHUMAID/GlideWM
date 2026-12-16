@@ -29,6 +29,15 @@ pub fn toggle_tiling_direction(
     _ => return Ok(()),
   }?;
 
+  // An axis change can leave a valid offset pointing at a different
+  // item. Reconcile it on the same sync that redraws the new layout.
+  if let DirectionContainer::Workspace(workspace) = &direction_container {
+    state.pending_sync.queue_container_to_redraw(workspace.clone());
+    if layouts::supports_scrolling(workspace) {
+      state.pending_sync.queue_workspace_to_rescroll(workspace.clone());
+    }
+  }
+
   state.emit_event(WmEvent::TilingDirectionChanged {
     direction_container: direction_container.to_dto()?,
     new_tiling_direction: direction_container.tiling_direction(),
@@ -151,6 +160,11 @@ mod tests {
     // The scroll axis is flipped, and the window is not wrapped in a
     // split container.
     assert_eq!(workspace.tiling_direction(), TilingDirection::Vertical);
+    assert!(state.pending_sync.needs_rescroll(&workspace));
+    assert!(state
+      .pending_sync
+      .containers_to_redraw()
+      .contains_key(&workspace.id()));
     assert_eq!(workspace.child_count(), 2);
     assert_eq!(windows[0].parent().unwrap().id(), workspace.id());
   }

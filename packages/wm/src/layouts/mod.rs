@@ -159,7 +159,9 @@ fn layout_of_direction_container(
 
 /// The layout that arranges the children of `container`, or the tiling
 /// layout for containers that don't arrange tiling children.
-fn layout_of_container(container: &Container) -> WorkspaceLayout {
+pub(crate) fn layout_of_container(
+  container: &Container,
+) -> WorkspaceLayout {
   match container {
     Container::Workspace(workspace) => top_level_layout(workspace),
     Container::Split(split) => groups::layout_of_split(split),

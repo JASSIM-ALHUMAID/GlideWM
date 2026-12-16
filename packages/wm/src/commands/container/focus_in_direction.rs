@@ -227,6 +227,59 @@ mod tests {
   }
 
   #[test]
+  fn enters_a_second_monitor_and_recovers_its_workspace_on_removal() {
+    use wm_platform::Rect;
+
+    use crate::{
+      commands::monitor::remove_monitor, models::Monitor,
+      user_config::UserConfig, wm_state::WmState,
+    };
+
+    let mut state = WmState::mock();
+    let left_tile = TilingWindow::mock().call();
+    let left = Workspace::mock()
+      .tiling_containers(vec![left_tile.clone().into()])
+      .call();
+    let floating = NonTilingWindow::mock().call();
+    let right_tile = TilingWindow::mock().call();
+    let right = Workspace::mock()
+      .name("2".to_string())
+      .tiling_direction(TilingDirection::Vertical)
+      .tiling_containers(vec![right_tile.clone().into()])
+      .non_tiling_windows(vec![floating.clone()])
+      .call();
+
+    let primary = Monitor::mock()
+      .bounds(Rect::from_xy(0, 0, 1920, 1200))
+      .working_area(Rect::from_xy(0, 0, 1920, 1152))
+      .workspaces(vec![left])
+      .call();
+    let secondary = Monitor::mock()
+      .bounds(Rect::from_xy(1920, 0, 1280, 1024))
+      .working_area(Rect::from_xy(1920, 0, 1280, 984))
+      .workspaces(vec![right.clone()])
+      .call();
+    for monitor in [primary.clone(), secondary.clone()] {
+      attach_container(
+        &monitor.into(), &state.root_container.clone().into(), None,
+      )
+      .unwrap();
+    }
+    set_focused_descendant(&floating.clone().into(), None);
+    let origin = left_tile.into();
+    set_focused_descendant(&origin, None);
+
+    focus_in_direction(&origin, &Direction::Right, &mut state).unwrap();
+    assert_eq!(state.focused_container().unwrap().id(), right_tile.id());
+
+    remove_monitor(secondary, &mut state, &UserConfig::mock()).unwrap();
+    assert_eq!(state.monitors().len(), 1);
+    assert_eq!(right.monitor().unwrap().id(), primary.id());
+    assert_eq!(right.child_count(), 2);
+    assert_eq!(state.windows().len(), 3);
+  }
+
+  #[test]
   fn focuses_next_and_previous_strip_items() {
     let (_workspace, windows) = mock_scrolling_workspace(
       TilingDirection::Horizontal,

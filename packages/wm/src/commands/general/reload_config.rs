@@ -10,7 +10,9 @@ use crate::{
   animation::Animations,
   commands::{window::run_window_rules, workspace::sort_workspaces},
   layouts::{self, ScrollAxisPolicy},
-  traits::{CommonGetters, TilingSizeGetters, WindowGetters},
+  traits::{
+    CommonGetters, TilingDirectionGetters, TilingSizeGetters, WindowGetters,
+  },
   user_config::UserConfig,
   wm::WindowManager,
   wm_state::WmState,
@@ -136,6 +138,7 @@ fn update_workspace_configs(
       }
       Some(workspace_config) => {
         if *workspace_config != workspace.config() {
+          let old_axis = workspace.tiling_direction();
           layouts::apply_workspace_config(
             workspace,
             workspace_config,
@@ -143,6 +146,14 @@ fn update_workspace_configs(
             ScrollAxisPolicy::FromConfig,
             state,
           )?;
+
+          if layouts::supports_scrolling(workspace)
+            && old_axis != workspace.tiling_direction()
+          {
+            state
+              .pending_sync
+              .queue_workspace_to_rescroll(workspace.clone());
+          }
 
           sort_workspaces(&monitor, config)?;
 
@@ -496,6 +507,8 @@ mod tests {
       "});
 
     update_workspace_configs(&mut state, &config).unwrap();
+
+    assert!(state.pending_sync.needs_rescroll(&workspace));
 
     // The scroll axis of the global config is applied as the tiling
     // direction of the scrolling workspace.
