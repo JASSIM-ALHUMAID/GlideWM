@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - my-glide
-      - codex/phase-1-reliability
+      - 'codex/phase-*'
   pull_request:
     branches:
       - my-glide
@@ -25,13 +25,22 @@ jobs:
         run: rustup toolchain install --profile minimal
 
       - name: Test the WM, CLI, shared models and watcher
-        run: cargo test --locked -p wm -p wm-cli -p wm-common -p wm-watcher
+        shell: pwsh
+        run: |
+          cargo test --locked -p wm -p wm-cli -p wm-common -p wm-watcher 2>&1 | Tee-Object -Variable lines
+          $result = $LASTEXITCODE
+          $lines | Select-String -Pattern '^test result:|^error|^ *-->|^test .*FAILED|panicked at|^assertion|^ *left:|^ *right:' |
+            ForEach-Object { "    $_" } >> $env:GITHUB_STEP_SUMMARY
+          exit $result
 
       - name: Test recovery geometry
         run: cargo test --locked -p wm-platform --test recovery
 
       - name: Build matching Windows binaries
         run: cargo build --release --locked -p wm -p wm-watcher -p wm-cli
+
+      - name: Include the optional layout test profile
+        run: Copy-Item resources/assets/layout-test.yaml target/release/
 
       - name: Upload portable binaries for manual testing
         uses: actions/upload-artifact@v4
@@ -43,3 +52,4 @@ jobs:
             target/release/glidewm.exe
             target/release/glidewm-watcher.exe
             target/release/glidewm-cli.exe
+            target/release/layout-test.yaml
