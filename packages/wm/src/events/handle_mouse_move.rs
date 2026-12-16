@@ -149,13 +149,20 @@ fn is_within_visible_rect(
   window: &WindowContainer,
   point: &Point,
 ) -> bool {
+  let mut geometry = layouts::GeometrySnapshot::new();
+
+  if let Some(workspace) = window.workspace() {
+    // Best-effort: the direct path still works without a snapshot.
+    _ = geometry.prepare(&workspace);
+  }
+
   // Only the part of a tiling window that is within its workspace's
   // viewport is visible.
   let is_in_viewport = match window {
     WindowContainer::TilingWindow(_) => window
       .workspace()
       .filter(layouts::clips_children_to_viewport)
-      .and_then(|workspace| workspace.to_rect().ok())
+      .and_then(|workspace| workspace.to_rect_in(&geometry).ok())
       .is_none_or(|viewport_rect| viewport_rect.contains_point(point)),
     WindowContainer::NonTilingWindow(_) => true,
   };
@@ -165,6 +172,6 @@ fn is_within_visible_rect(
   }
 
   window
-    .to_rect()
+    .to_rect_in(&geometry)
     .is_ok_and(|rect| rect.contains_point(point))
 }

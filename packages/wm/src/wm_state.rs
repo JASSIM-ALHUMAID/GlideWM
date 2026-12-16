@@ -19,6 +19,7 @@ use crate::{
     monitor::{add_monitor, move_bounded_workspaces_to_new_monitor},
     window::{manage_window, unmanage_window},
   },
+  layouts::GeometrySnapshot,
   models::{
     Container, Monitor, NativeMonitorProperties, RootContainer,
     WindowContainer, Workspace, WorkspaceTarget,
@@ -731,11 +732,18 @@ impl WmState {
     origin_container: &Container,
     point: &Point,
   ) -> Vec<Container> {
+    let mut geometry = GeometrySnapshot::new();
+
+    if let Some(workspace) = origin_container.workspace() {
+      // Best-effort: the direct path still works without a snapshot.
+      _ = geometry.prepare(&workspace);
+    }
+
     origin_container
       .descendants()
       .filter(|descendant| {
         descendant
-          .to_rect()
+          .to_rect_in(&geometry)
           .is_ok_and(|rect| rect.contains_point(point))
       })
       .collect()

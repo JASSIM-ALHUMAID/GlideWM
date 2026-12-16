@@ -11,7 +11,7 @@ use wm_common::{
 };
 use wm_platform::{Direction, Rect};
 
-use super::{InsertionPlan, LayoutBehavior};
+use super::{geometry::AxisSpan, InsertionPlan, LayoutBehavior};
 use crate::{
   commands::container::{
     flatten_child_split_containers, move_container_within_tree,
@@ -22,8 +22,8 @@ use crate::{
     WindowContainer, Workspace,
   },
   traits::{
-    CommonGetters, PositionGetters, TilingDirectionGetters,
-    TilingSizeGetters, MIN_TILING_SIZE,
+    CommonGetters, TilingDirectionGetters, TilingSizeGetters,
+    MIN_TILING_SIZE,
   },
   user_config::UserConfig,
   wm_state::WmState,
@@ -93,56 +93,91 @@ pub(crate) fn shared_child_rect(
     TilingDirection::Horizontal => horizontal_gap,
   };
 
-  #[allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap
-  )]
-  let (width, height) = match parent_direction {
-    TilingDirection::Vertical => {
-      let available_height = parent_rect.height()
-        - inner_gap * child.tiling_siblings().count() as i32;
+  let siblings = child
+    .self_and_siblings()
+    .filter_map(|sibling| sibling.as_tiling_container().ok())
+    .collect::<Vec<_>>();
 
-      let height = (child.tiling_size() * available_height as f32) as i32;
+  let index = siblings
+    .iter()
+    .position(|sibling| sibling.id() == child.id())
+    .context("Container is not amongst its siblings.")?;
 
-      (parent_rect.width(), height)
-    }
-    TilingDirection::Horizontal => {
-      let available_width = parent_rect.width()
-        - inner_gap * child.tiling_siblings().count() as i32;
+  let sizes = siblings
+    .iter()
+    .map(TilingSizeGetters::tiling_size)
+    .collect::<Vec<_>>();
 
-      let width =
-        (available_width as f32 * child.tiling_size()).round() as i32;
-
-      (width, parent_rect.height())
-    }
+  let parent_extent = match parent_direction {
+    TilingDirection::Vertical => parent_rect.height(),
+    TilingDirection::Horizontal => parent_rect.width(),
   };
 
-  let (x, y) = {
-    let mut prev_siblings = child
-      .prev_siblings()
-      .filter_map(|sibling| sibling.as_tiling_container().ok());
+  let span = tile_spans(&sizes, parent_extent, inner_gap)
+    .get(index)
+    .copied()
+    .context("No span for container.")?;
 
-    match prev_siblings.next() {
-      None => (parent_rect.x(), parent_rect.y()),
-      Some(sibling) => {
-        let sibling_rect = sibling.to_rect()?;
+  Ok(span.to_rect(parent_rect, parent_direction))
+}
 
-        match parent_direction {
-          TilingDirection::Vertical => (
-            parent_rect.x(),
-            sibling_rect.y() + sibling_rect.height() + inner_gap,
-          ),
-          TilingDirection::Horizontal => (
-            sibling_rect.x() + sibling_rect.width() + inner_gap,
-            parent_rect.y(),
-          ),
-        }
-      }
-    }
-  };
+/// Spans of tiles with the given tiling sizes along an axis of
+/// `parent_extent`, with `gap` between adjacent tiles.
+///
+/// Boundaries are rounded from the cumulative sizes instead of each tile
+/// being rounded on its own, so rounding error doesn't accumulate. The
+/// last tile takes the remaining pixels, so the tiles and gaps exactly
+/// cover the axis.
+#[allow(
+  clippy::cast_precision_loss,
+  clippy::cast_possible_truncation,
+  clippy::cast_possible_wrap
+)]
+pub(crate) fn tile_spans(
+  sizes: &[f32],
+  parent_extent: i32,
+  gap: i32,
+) -> Vec<AxisSpan> {
+  if sizes.is_empty() {
+    return Vec::new();
+  }
 
-  Ok(Rect::from_xy(x, y, width, height))
+  let gap_count = sizes.len() as i32 - 1;
+  let gap_total = gap * gap_count;
+  let available = (parent_extent - gap_total).max(0);
+
+  let mut spans = Vec::with_capacity(sizes.len());
+  let mut cumulative = 0.;
+  let mut boundary = 0;
+
+  for (index, size) in sizes.iter().enumerate() {
+    let is_last = index + 1 == sizes.len();
+    let gap_before = gap * index as i32;
+
+    let start = (boundary + gap_before).min(parent_extent);
+    cumulative += size.max(0.);
+
+    boundary = if is_last {
+      available
+    } else {
+      ((cumulative * available as f32).round() as i32).clamp(0, available)
+    };
+
+    let end = (boundary + gap_before).min(parent_extent).max(start);
+    spans.push(AxisSpan {
+      start,
+      extent: end - start,
+    });
+  }
+
+  debug_assert!(
+    parent_extent < gap_total
+      || spans.iter().map(|span| span.extent).sum::<i32>() + gap_total
+        == parent_extent,
+    "Tiles and gaps must cover the parent's axis."
+  );
+
+  spans
 }
 
 /// Rect of a direct child of a tiling workspace.
@@ -398,4 +433,60 @@ pub(super) fn invert_workspace_direction(
     .queue_containers_to_redraw(workspace.tiling_children());
 
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// `(sizes, parent extent, gap)` cases that exercise rounding: uneven
+  /// shares, odd extents, many tiles and sizes that don't sum to one.
+  fn covering_cases() -> Vec<(Vec<f32>, i32, i32)> {
+    vec![
+      (vec![1.0], 1000, 20),
+      (vec![0.5, 0.5], 1000, 20),
+      (vec![0.5, 0.2], 1000, 20),
+      (vec![0.7, 0.2, 0.1], 999, 20),
+      (vec![0.3, 0.45, 0.25], 997, 12),
+      (vec![0.333, 0.333, 0.334], 1366, 20),
+      (vec![1.0 / 3.0; 3], 1080, 0),
+      (vec![0.1; 51], 1000, 20),
+    ]
+  }
+
+  #[test]
+  fn spans_exactly_cover_the_axis() {
+    for (sizes, extent, gap) in covering_cases() {
+      let spans = tile_spans(&sizes, extent, gap);
+      assert_eq!(spans.len(), sizes.len());
+
+      // The first tile starts at the parent's start, and adjacent tiles
+      // are separated by exactly one gap.
+      assert_eq!(spans[0].start, 0);
+      for pair in spans.windows(2) {
+        assert_eq!(pair[0].end() + gap, pair[1].start);
+      }
+
+      // The last tile ends at the parent's end, and no tile is negative.
+      assert_eq!(spans.last().unwrap().end(), extent);
+      assert!(spans.iter().all(|span| span.extent >= 0));
+    }
+  }
+
+  #[test]
+  fn even_shares_split_exactly() {
+    let spans = tile_spans(&[0.25; 4], 1000, 0);
+    assert_eq!(
+      spans.iter().map(|span| span.extent).collect::<Vec<_>>(),
+      vec![250; 4]
+    );
+  }
+
+  #[test]
+  fn last_tile_takes_the_remaining_pixels() {
+    // Sizes that don't sum to one still cover the axis: the last tile
+    // takes whatever is left.
+    let spans = tile_spans(&[0.5, 0.25], 1000, 20);
+    assert_eq!(spans[1].extent, 1000 - 20 - spans[0].extent);
+  }
 }

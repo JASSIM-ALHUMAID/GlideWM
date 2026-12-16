@@ -390,6 +390,18 @@ impl NativeWindowWindowsExt for NativeWindow {
     rect: &Rect,
     flags: SET_WINDOW_POS_FLAGS,
   ) -> crate::Result<()> {
+    // The test backend records the call instead of applying it. The custom
+    // test harness (`src/test.rs`) re-includes this module without the
+    // `test_utils` module, so the hook is only compiled into the library.
+    #[cfg(all(feature = "test_utils", not(test)))]
+    {
+      if let Some(result) =
+        crate::test_utils::record_set_window_pos(z_order, rect, flags)
+      {
+        return result;
+      }
+    }
+
     self.inner.set_window_pos(z_order, rect, flags)
   }
 
@@ -582,7 +594,7 @@ impl NativeWindow {
   ///   repeated calls do nothing while it's pending, until
   ///   [`NativeWindow::is_minimized`] reports the window as minimized. If
   ///   the window isn't minimized half a second after the request, the
-  /// next   call minimizes it directly through the system instead.
+  ///   next call minimizes it directly through the system instead.
   pub fn minimize(&self) -> crate::Result<()> {
     self.inner.minimize()
   }

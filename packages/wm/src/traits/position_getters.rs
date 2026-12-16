@@ -1,9 +1,29 @@
+// `$crate` doesn't exist outside `macro_rules!`, but the delegation
+// expands the `to_rect_in` signature in the models, where the absolute
+// path is the only one that resolves.
+#![allow(clippy::crate_in_macro_def)]
+
 use ambassador::delegatable_trait;
 use wm_platform::Rect;
 
+// The absolute path in `to_rect_in` is required because the delegation
+// expands the signature in the models, where a short name isn't in scope.
+#[allow(clippy::crate_in_macro_def)]
 #[delegatable_trait]
 pub trait PositionGetters {
   fn to_rect(&self) -> anyhow::Result<Rect>;
+
+  /// Same as [`PositionGetters::to_rect`], but answers from `geometry`
+  /// for containers whose layout geometry was already computed.
+  ///
+  /// Falls back to the direct evaluation for containers that the
+  /// snapshot doesn't cover (e.g. non-tiling windows).
+  fn to_rect_in(
+    &self,
+    _geometry: &crate::layouts::GeometrySnapshot,
+  ) -> anyhow::Result<Rect> {
+    self.to_rect()
+  }
 }
 
 /// Implements the `PositionGetters` trait for tiling containers that can
@@ -41,6 +61,17 @@ macro_rules! impl_position_getters_as_resizable {
           parent.tiling_direction(),
           &parent_rect,
         )
+      }
+
+      fn to_rect_in(
+        &self,
+        geometry: &$crate::layouts::GeometrySnapshot,
+      ) -> anyhow::Result<wm_platform::Rect> {
+        if let Some(rect) = geometry.rect_of(&self.as_container()) {
+          return Ok(rect);
+        }
+
+        self.to_rect()
       }
     }
   };
