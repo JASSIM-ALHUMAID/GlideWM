@@ -50,7 +50,7 @@ jobs:
         run: Copy-Item resources/assets/layout-test.yaml target/release/
 
       - name: Upload portable binaries for manual testing
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: GlideWM-Windows-x64
           if-no-files-found: error

@@ -30,7 +30,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Resolve version
         id: version
@@ -91,7 +91,7 @@ jobs:
 
           "zip=$zip" >> $env:GITHUB_OUTPUT
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: GlideWM-${{ steps.version.outputs.version }}-x64
           path: ${{ steps.package.outputs.zip }}
