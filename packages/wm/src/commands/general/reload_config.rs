@@ -265,12 +265,11 @@ fn plan_workspace_config_updates(
 
     // Keep an unmatched workspace alive if the file has fewer slots,
     // but restore its original name just like any other session rename.
-    let workspace_config = target.cloned().unwrap_or_else(|| {
-      WorkspaceConfig {
+    let workspace_config =
+      target.cloned().unwrap_or_else(|| WorkspaceConfig {
         name: original.to_owned(),
         ..current.clone()
-      }
-    });
+      });
     if workspace_config == current {
       continue;
     }
