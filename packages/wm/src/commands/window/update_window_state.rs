@@ -358,7 +358,7 @@ mod tests {
       .unwrap();
       set_focused_descendant(&floating.clone().into(), None);
       let tile = update_window_state(
-        floating, WindowState::Tiling, &mut state, &UserConfig::mock(),
+        floating.into(), WindowState::Tiling, &mut state, &UserConfig::mock(),
       )
       .unwrap();
       assert_eq!(workspace.tiling_children().count(), 1);

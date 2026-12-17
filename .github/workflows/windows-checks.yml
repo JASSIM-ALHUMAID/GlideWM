@@ -31,6 +31,13 @@ jobs:
           $result = $LASTEXITCODE
           $lines | Select-String -Pattern '^test result:|^error|^ *-->|^test .*FAILED|panicked at|^assertion|^ *left:|^ *right:' |
             ForEach-Object { "    $_" } >> $env:GITHUB_STEP_SUMMARY
+          if ($result -ne 0) {
+            $lines | Select-String -Pattern '^error|^ *-->|^test .*FAILED|panicked at|^assertion|^ *left:|^ *right:' |
+              Select-Object -First 10 | ForEach-Object {
+                $line = $_.Line.Replace('%', '%25')
+                Write-Output "::error::$line"
+              }
+          }
           exit $result
 
       - name: Test recovery geometry
