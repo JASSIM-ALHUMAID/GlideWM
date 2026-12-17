@@ -35,11 +35,13 @@ jobs:
       - name: Resolve version
         id: version
         shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $version = $env:GITHUB_REF_NAME -replace '^v', ''
           } else {
-            $version = '${{ inputs.version }}'
+            $version = $env:INPUT_VERSION
           }
 
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
@@ -59,7 +61,7 @@ jobs:
         shell: pwsh
         env:
           VERSION_NUMBER: ${{ steps.version.outputs.version }}
-        run: cargo build --release --locked -p wm -p wm-watcher
+        run: cargo build --release --locked -p wm -p wm-watcher -p wm-cli
 
       - name: Package
         id: package
@@ -71,12 +73,14 @@ jobs:
 
           Copy-Item target/release/glidewm.exe $stage
           Copy-Item target/release/glidewm-watcher.exe $stage
+          Copy-Item target/release/glidewm-cli.exe $stage
 
           @"
           GlideWM ${{ steps.version.outputs.version }}
 
           Double-click glidewm.exe to start. Keep glidewm-watcher.exe next
-          to it; it restores hidden windows if GlideWM crashes.
+          to it for crash recovery. Open PowerShell in this folder and
+          run .\glidewm-cli.exe query workspaces to inspect the layout.
 
           A default config is created on first run at
           %USERPROFILE%\.glidewm\config.yaml.
