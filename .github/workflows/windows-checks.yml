@@ -1,73 +1,70 @@
-name: Phase integration checks
+name: Windows checks
+
 on:
   push:
-    branches: [codex/phase-integration-checks]
+    branches:
+      - my-glide
+      - 'codex/phase-*'
+  pull_request:
+    branches:
+      - my-glide
+
 permissions:
   contents: read
+
 jobs:
-  format:
-    name: Format Rust on the integration branch
-    if: github.ref == 'refs/heads/codex/phase-integration-checks'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v6
-      - run: rustup component add rustfmt
-      - run: |
-          cargo fmt --all
-          git add -u -- 'packages/**/*.rs'
-          if ! git diff --cached --quiet; then
-            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'style: apply pinned rustfmt to the phase integration'
-            git push origin HEAD:refs/heads/codex/phase-integration-checks
-          fi
   check:
     runs-on: windows-latest
-    timeout-minutes: 30
-    outputs:
-      format: ${{ steps.fmt.outputs.summary }}
-      lint: ${{ steps.lint.outputs.summary }}
-      tests: ${{ steps.tests.outputs.summary }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: rustup toolchain install --profile minimal
-      - run: rustup component add clippy rustfmt
+
+      - name: Install the repository's Rust toolchain
+        run: |
+          rustup toolchain install --profile minimal
+          rustup component add clippy rustfmt
+
       - name: Check formatting
-        id: fmt
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Test the WM, CLI, IPC client, shared models and watcher
+        shell: pwsh
         run: |
-          cargo fmt --all -- --check 2>&1 | Tee-Object -Variable lines
-          $code = $LASTEXITCODE
-          $diffs = ($lines | Select-String '^Diff in ' | ForEach-Object { $_.Line -replace '^.*[\\/]', '' }) -join ' '
-          "summary=$($diffs.Substring(0,[Math]::Min(200,$diffs.Length)))" >> $env:GITHUB_OUTPUT
-          exit $code
-      - name: Run Clippy
-        if: ${{ !cancelled() }}
-        id: lint
-        run: |
-          cargo clippy --workspace --all-targets --all-features --locked --message-format=short -- -D warnings 2>&1 | Tee-Object -Variable lines
-          $code = $LASTEXITCODE
-          $errors = ($lines | Select-String 'error|^help:' | ForEach-Object { $_.Line -replace '^.*[\\/]([^\\/]+\.rs:)', '$1' }) -join ' '
-          "summary=$($errors.Substring(0,[Math]::Min(1200,$errors.Length)))" >> $env:GITHUB_OUTPUT
-          exit $code
-      - name: Run Windows tests
-        timeout-minutes: 7
-        if: ${{ !cancelled() }}
-        id: tests
-        run: |
-          cargo test --locked -p wm -p wm-cli -p wm-ipc-client -p wm-common -p wm-watcher --message-format=short 2>&1 | Tee-Object -Variable lines
-          $code = $LASTEXITCODE
-          $errors = ($lines | Select-String 'error\[|FAILED|panicked at|^assertion|^ *left:|^ *right:' | ForEach-Object { $_.Line }) -join ' '
-          "summary=$($errors.Substring(0,[Math]::Min(600,$errors.Length)))" >> $env:GITHUB_OUTPUT
-          exit $code
-      - name: Test recovery
-        if: ${{ !cancelled() }}
+          cargo test --locked -p wm -p wm-cli -p wm-ipc-client -p wm-common -p wm-watcher 2>&1 | Tee-Object -Variable lines
+          $result = $LASTEXITCODE
+          $lines | Select-String -Pattern '^test result:|^error|^ *-->|^test .*FAILED|panicked at|^assertion|^ *left:|^ *right:' |
+            ForEach-Object { "    $_" } >> $env:GITHUB_STEP_SUMMARY
+          if ($result -ne 0) {
+            $lines | Select-String -Pattern '^error|^ *-->|^test .*FAILED|panicked at|^assertion|^ *left:|^ *right:' |
+              Select-Object -First 10 | ForEach-Object {
+                $line = $_.Line.Replace('%', '%25')
+                Write-Output "::error::$line"
+              }
+          }
+          exit $result
+
+      - name: Test recovery geometry
         run: cargo test --locked -p wm-platform --test recovery
-  summary:
-    if: failure()
-    needs: check
-    name: "Format ${{ needs.check.outputs.format }} | Lint ${{ needs.check.outputs.lint }} | Tests ${{ needs.check.outputs.tests }}"
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "See Windows checks for details."
+
+      - name: Build matching Windows binaries
+        run: cargo build --release --locked -p wm -p wm-watcher -p wm-cli
+
+      - name: Include the optional layout test profile
+        run: Copy-Item resources/assets/layout-test.yaml target/release/
+
+      - name: Upload portable binaries for manual testing
+        uses: actions/upload-artifact@v6
+        with:
+          name: GlideWM-Windows-x64
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            target/release/glidewm.exe
+            target/release/glidewm-watcher.exe
+            target/release/glidewm-cli.exe
+            target/release/layout-test.yaml
