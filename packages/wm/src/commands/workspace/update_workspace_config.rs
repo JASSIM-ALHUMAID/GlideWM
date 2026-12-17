@@ -175,9 +175,9 @@ mod tests {
     deactivate_workspace(workspace, &state).unwrap();
     activate_workspace(Some("dev"), Some(monitor), &mut state, &config)
       .unwrap();
-    assert!(state.workspace_by_name("dev").is_some());
-
-    state.clear_workspace_config_overrides();
+    let active = state.workspace_by_name("dev").unwrap();
+    assert_eq!(state.clear_workspace_config_overrides(), vec![active.id()]);
+    assert!(state.clear_workspace_config_overrides().is_empty());
     assert!(state.workspace_by_name("2").is_some());
     assert!(state.workspace_by_name("dev").is_none());
     assert_eq!(state.recent_workspace_name.as_deref(), Some("2"));

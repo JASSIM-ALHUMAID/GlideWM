@@ -39,10 +39,6 @@ pub fn reload_config(
     run_window_rules(window, &WindowRuleEvent::Manage, state, config)?;
   }
 
-  // Runtime workspace config overrides are re-synced from the config
-  // file on reload.
-  state.clear_workspace_config_overrides();
-
   update_workspace_configs(state, config)?;
 
   update_container_gaps(state, config);
@@ -111,9 +107,13 @@ fn update_workspace_configs(
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
+  // Restoring a session name can make the config compare equal. Still
+  // publish the final name to bars and other IPC subscribers exactly once.
+  let renamed = state.clear_workspace_config_overrides();
   let workspaces = state.workspaces();
 
   for workspace in &workspaces {
+    let mut changed = renamed.contains(&workspace.id());
     let monitor = workspace.monitor().context("No monitor.")?;
 
     let workspace_config = config
@@ -155,13 +155,16 @@ fn update_workspace_configs(
               .queue_workspace_to_rescroll(workspace.clone());
           }
 
-          sort_workspaces(&monitor, config)?;
-
-          state.emit_event(WmEvent::WorkspaceUpdated {
-            updated_workspace: workspace.to_dto()?,
-          });
+          changed = true;
         }
       }
+    }
+
+    if changed {
+      sort_workspaces(&monitor, config)?;
+      state.emit_event(WmEvent::WorkspaceUpdated {
+        updated_workspace: workspace.to_dto()?,
+      });
     }
   }
 

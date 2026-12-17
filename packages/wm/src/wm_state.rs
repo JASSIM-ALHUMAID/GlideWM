@@ -169,15 +169,17 @@ impl WmState {
     self.remove_workspace_config_override(old);
   }
 
-  /// Removes all runtime workspace config overrides.
+  /// Clears session overrides and returns active workspace IDs whose
+  /// names changed so subscribers can be notified after reload.
   ///
   /// Used on config reload, which re-syncs workspace configs from the
   /// user's config file.
-  pub fn clear_workspace_config_overrides(&mut self) {
+  pub fn clear_workspace_config_overrides(&mut self) -> Vec<Uuid> {
+    let mut renamed = Vec::new();
     self.workspace_config_overrides.clear();
     let names = std::mem::take(&mut self.workspace_original_names);
     if names.is_empty() {
-      return;
+      return renamed;
     }
 
     // Match active workspaces to their original slots before the fresh
@@ -185,6 +187,7 @@ impl WmState {
     for workspace in self.workspaces() {
       let mut config = workspace.config();
       if let Some(original) = names.get(&config.name) {
+        renamed.push(workspace.id());
         config.name.clone_from(original);
         workspace.set_config(config);
       }
@@ -194,6 +197,7 @@ impl WmState {
         recent.clone_from(original);
       }
     }
+    renamed
   }
 
   /// Populates the initial WM state by creating containers for all
