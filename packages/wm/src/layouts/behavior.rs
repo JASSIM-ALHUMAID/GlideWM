@@ -6,7 +6,7 @@ use wm_common::{
 };
 use wm_platform::{Direction, Rect};
 
-use super::{tiling, InsertionPlan, WindowPlacement};
+use super::{tiling, InsertionPlan, WindowPlacement, WorkspaceGeometry};
 use crate::{
   models::{
     Container, DirectionContainer, TilingContainer, TilingWindow,
@@ -231,10 +231,15 @@ pub(super) trait LayoutBehavior {
   }
 
   /// Applies the layout's placement rules to the rect of a tiling window.
+  ///
+  /// `geometry` is the window's workspace geometry when the caller has a
+  /// snapshot of it, so that layout-specific placement can reuse values
+  /// like the virtual screen bounds.
   fn window_placement(
     &self,
     _window: &TilingWindow,
     rect: Rect,
+    _geometry: Option<&WorkspaceGeometry>,
   ) -> anyhow::Result<WindowPlacement> {
     Ok(WindowPlacement::positioned(rect))
   }

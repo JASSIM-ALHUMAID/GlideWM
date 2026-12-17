@@ -257,12 +257,23 @@ fn redraw_containers(
     windows
   };
 
-  // Get monitors by their optimal hide corner.
-  let hide_corners = state
-    .monitors_by_hide_corner()
-    .into_iter()
-    .map(|(monitor, hide_corner)| (monitor.id(), hide_corner))
-    .collect::<HashMap<_, _>>();
+  // Get monitors by their optimal hide corner. Only needed when hidden
+  // windows are placed in a corner, since cloak/hide don't use the
+  // corner.
+  let hide_corners =
+    if config.value.general.hide_method == HideMethod::PlaceInCorner {
+      state
+        .monitors_by_hide_corner()
+        .into_iter()
+        .map(|(monitor, hide_corner)| (monitor.id(), hide_corner))
+        .collect::<HashMap<_, _>>()
+    } else {
+      HashMap::new()
+    };
+
+  // Focused descendant of each workspace that windows are brought to the
+  // front in, resolved once instead of once per window.
+  let mut focused_descendants = HashMap::new();
 
   let ids_to_redraw = windows_to_redraw
     .iter()
@@ -274,6 +285,11 @@ fn redraw_containers(
     .map(CommonGetters::id)
     .collect::<HashSet<_>>();
 
+  // Reused by every placement of this pass, so each affected workspace is
+  // laid out once instead of once per window. Scroll offsets are already
+  // resolved at this point.
+  let mut geometry = layouts::GeometrySnapshot::new();
+
   for window in windows_to_update.iter().rev() {
     let should_bring_to_front =
       ids_to_bring_to_front.contains(&window.id());
@@ -283,9 +299,7 @@ fn redraw_containers(
       window.workspace().context("Window has no workspace.")?;
 
     let monitor = window.monitor().context("No monitor.")?;
-    let hide_corner = hide_corners
-      .get(&monitor.id())
-      .context("Monitor not found in hide corner map.")?;
+    let hide_corner = hide_corners.get(&monitor.id()).copied();
 
     // Whether the window should be shown above all other windows.
     let z_order = match window.state() {
@@ -296,10 +310,15 @@ fn redraw_containers(
         WindowZOrder::TopMost
       }
       _ if should_bring_to_front => {
-        let focused_descendant = workspace
-          .descendant_focus_order()
-          .next()
-          .and_then(|container| container.as_window_container().ok());
+        let focused_descendant = focused_descendants
+          .entry(workspace.id())
+          .or_insert_with(|| {
+            workspace
+              .descendant_focus_order()
+              .next()
+              .and_then(|container| container.as_window_container().ok())
+          })
+          .clone();
 
         if let Some(focused_descendant) = focused_descendant {
           if window.id() == focused_descendant.id() {
@@ -336,7 +355,8 @@ fn redraw_containers(
     // Compute the rect to position the window at. Tiling windows of a
     // scrolling workspace are clamped just beyond the viewport edge
     // when they are scrolled out of view.
-    let placement = match layouts::window_placement(window) {
+    let placement = match layouts::window_placement(window, &mut geometry)
+    {
       Ok(placement) => placement,
       Err(err) => {
         tracing::warn!("Failed to compute window placement: {}", err);
@@ -392,7 +412,7 @@ fn redraw_containers(
         if let Err(err) = reposition_window(
           window,
           &placement,
-          *hide_corner,
+          hide_corner,
           &z_order,
           is_visible,
           config,
@@ -417,7 +437,7 @@ fn redraw_containers(
           if let Err(err) = reposition_window(
             window,
             &placement,
-            *hide_corner,
+            hide_corner,
             &z_order,
             is_visible,
             config,
@@ -504,13 +524,15 @@ fn transition_display_state(
 fn reposition_window(
   window: &WindowContainer,
   placement: &layouts::WindowPlacement,
-  hide_corner: HideCorner,
+  hide_corner: Option<HideCorner>,
   // LINT: `z_order` is only used on Windows.
   #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
   z_order: &WindowZOrder,
   is_visible: bool,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
+  const VISIBLE_SLIVER: i32 = 1;
+
   let rect = placement.window_rect().clone();
 
   // For `HideMethod::PlaceInCorner`, we need to reposition hidden windows
@@ -518,7 +540,8 @@ fn reposition_window(
   if config.value.general.hide_method == HideMethod::PlaceInCorner
     && !is_visible
   {
-    const VISIBLE_SLIVER: i32 = 1;
+    let hide_corner =
+      hide_corner.context("No hide corner for monitor.")?;
 
     let monitor_rect = window
       .monitor()
@@ -647,17 +670,34 @@ pub fn apply_window_frame(
       _ => {
         swp_flags |= SWP_FRAMECHANGED;
 
-        window.native().set_window_pos(z_order, rect, swp_flags)?;
-
-        // When there's a mismatch between the DPI of the monitor and the
-        // window, the window might be sized incorrectly after the first
-        // move. If we set the position twice, inconsistencies after the
-        // first move are resolved.
-        if window.has_pending_dpi_adjustment() {
-          window.native().set_window_pos(z_order, rect, swp_flags)?;
-        }
+        write_window_frame(window, || {
+          Ok(window.native().set_window_pos(z_order, rect, swp_flags)?)
+        })?;
       }
     }
+  }
+
+  Ok(())
+}
+
+/// Writes a window's frame, repeating the write once if the window has a
+/// pending DPI correction.
+///
+/// When there's a mismatch between the DPI of the monitor and the window,
+/// the window might be sized incorrectly after the first move. Setting the
+/// position a second time resolves inconsistencies after the first move.
+/// The correction is a one-time operation: the flag is cleared only after
+/// the corrective write succeeded, so a failed correction is retained and
+/// retried on the next redraw.
+fn write_window_frame(
+  window: &WindowContainer,
+  mut write: impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+  write()?;
+
+  if window.has_pending_dpi_adjustment() {
+    write()?;
+    window.set_has_pending_dpi_adjustment(false);
   }
 
   Ok(())
@@ -891,5 +931,106 @@ mod tests {
       transition_display_state(DisplayState::Hidden, false, false),
       DisplayState::Hidden
     );
+  }
+
+  /// Creates a tiling window attached to a workspace of a monitor with
+  /// the given DPI.
+  #[cfg(target_os = "windows")]
+  fn window_on_monitor(dpi: u32) -> WindowContainer {
+    use crate::{
+      commands::container::attach_container,
+      models::{Monitor, TilingWindow, Workspace},
+    };
+
+    let workspace = Workspace::mock().call();
+    let window = TilingWindow::mock().call();
+
+    attach_container(
+      &window.clone().into(),
+      &workspace.clone().into(),
+      None,
+    )
+    .unwrap();
+
+    let _monitor =
+      Monitor::mock().dpi(dpi).workspaces(vec![workspace]).call();
+
+    window.into()
+  }
+
+  #[cfg(target_os = "windows")]
+  #[test]
+  fn dpi_correction_is_written_once_per_transition() {
+    use wm_platform::test_utils::{
+      start_recording_set_window_pos, take_recorded_set_window_pos,
+    };
+
+    // Repeat on a 100% and a 150% monitor.
+    for dpi in [96, 144] {
+      let window = window_on_monitor(dpi);
+      let rect = Rect::from_xy(10, 20, 300, 200);
+
+      // A DPI transition marks the window for a one-time correction.
+      window.set_has_pending_dpi_adjustment(true);
+
+      let mut writes_per_redraw = Vec::new();
+
+      for _ in 0..3 {
+        start_recording_set_window_pos();
+
+        apply_window_frame(&window, &rect, &WindowZOrder::Normal).unwrap();
+
+        let calls = take_recorded_set_window_pos();
+
+        // Every write targets the requested final frame.
+        assert!(calls.iter().all(|call| call.rect == rect));
+
+        writes_per_redraw.push(calls.len());
+      }
+
+      // Only the first redraw needs the corrective second write.
+      assert_eq!(writes_per_redraw, vec![2, 1, 1]);
+      assert!(!window.has_pending_dpi_adjustment());
+    }
+  }
+
+  #[cfg(target_os = "windows")]
+  #[test]
+  fn failed_dpi_correction_is_retried() {
+    use wm_platform::test_utils::{
+      fail_recorded_set_window_pos_call, start_recording_set_window_pos,
+      take_recorded_set_window_pos,
+    };
+
+    let window = window_on_monitor(144);
+    let rect = Rect::from_xy(10, 20, 300, 200);
+    window.set_has_pending_dpi_adjustment(true);
+
+    // The corrective (second) write fails: the flag is retained.
+    start_recording_set_window_pos();
+    fail_recorded_set_window_pos_call(2);
+
+    assert!(
+      apply_window_frame(&window, &rect, &WindowZOrder::Normal).is_err()
+    );
+    assert!(window.has_pending_dpi_adjustment());
+    assert_eq!(take_recorded_set_window_pos().len(), 2);
+
+    // The next redraw retries the correction and clears the flag.
+    start_recording_set_window_pos();
+    apply_window_frame(&window, &rect, &WindowZOrder::Normal).unwrap();
+    assert!(!window.has_pending_dpi_adjustment());
+    assert_eq!(take_recorded_set_window_pos().len(), 2);
+
+    // Afterwards, a redraw writes once.
+    start_recording_set_window_pos();
+    apply_window_frame(&window, &rect, &WindowZOrder::Normal).unwrap();
+    assert_eq!(take_recorded_set_window_pos().len(), 1);
+
+    // A new DPI transition re-arms the correction.
+    window.set_has_pending_dpi_adjustment(true);
+    start_recording_set_window_pos();
+    apply_window_frame(&window, &rect, &WindowZOrder::Normal).unwrap();
+    assert_eq!(take_recorded_set_window_pos().len(), 2);
   }
 }

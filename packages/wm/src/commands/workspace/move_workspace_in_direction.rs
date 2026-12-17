@@ -34,12 +34,19 @@ pub fn move_workspace_in_direction(
       state,
     )?;
 
+    // The workspace now belongs to the target monitor, so this compares
+    // the DPI of the monitor it came from with the one it moved to.
+    let has_dpi_difference =
+      origin_monitor.has_dpi_difference(&workspace.clone().into())?;
+
     let windows = workspace
       .descendants()
       .filter_map(|descendant| descendant.as_window_container().ok());
 
     for window in windows {
-      window.set_has_pending_dpi_adjustment(true);
+      if has_dpi_difference {
+        window.set_has_pending_dpi_adjustment(true);
+      }
 
       window.set_floating_placement(
         window

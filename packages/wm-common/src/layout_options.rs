@@ -23,8 +23,9 @@ use crate::TilingDirection;
 ///   [`Option`], where `None` means "inherit".
 /// - `apply_to` and `is_empty` on the overrides struct.
 ///
-/// Both structs serialize with camelCase keys, and deserialize with the
-/// field names as declared.
+/// Both structs use camelCase keys in both directions, so that the IPC
+/// JSON representation round-trips. The user config file keeps working
+/// with its `snake_case` spellings through per-field `alias` attributes.
 macro_rules! layout_options {
   (
     $(#[$struct_meta:meta])*
@@ -40,7 +41,7 @@ macro_rules! layout_options {
     #[serde(
       default,
       deny_unknown_fields,
-      rename_all(serialize = "camelCase")
+      rename_all = "camelCase"
     )]
     pub struct $name {
       $(
@@ -64,7 +65,7 @@ macro_rules! layout_options {
     #[serde(
       default,
       deny_unknown_fields,
-      rename_all(serialize = "camelCase")
+      rename_all = "camelCase"
     )]
     pub struct $overrides {
       $(
@@ -238,11 +239,13 @@ layout_options! {
     /// Default width of new strip items as a fraction of the viewport
     /// width. Used while the scroll axis is horizontal. Clamped to
     /// `ViewportFraction::MIN_VALUE..=1.0`.
+    #[serde(alias = "window_width")]
     window_width: ViewportFraction = ViewportFraction::constant(0.7),
 
     /// Default height of new strip items as a fraction of the viewport
     /// height. Used while the scroll axis is vertical. Clamped to
     /// `ViewportFraction::MIN_VALUE..=1.0`.
+    #[serde(alias = "window_height")]
     window_height: ViewportFraction = ViewportFraction::constant(0.7),
 
     /// Widths (as fractions of the viewport width) that the
@@ -251,6 +254,7 @@ layout_options! {
     ///
     /// Sorted, deduplicated, and clamped on deserialization. Must not be
     /// empty.
+    #[serde(alias = "preset_widths")]
     preset_widths: PresetSizes = PresetSizes::new([
       ViewportFraction::constant(0.3),
       ViewportFraction::constant(0.5),
@@ -264,6 +268,7 @@ layout_options! {
     ///
     /// Sorted, deduplicated, and clamped on deserialization. Must not be
     /// empty.
+    #[serde(alias = "preset_heights")]
     preset_heights: PresetSizes = PresetSizes::new([
       ViewportFraction::constant(0.5),
       ViewportFraction::FULL,
@@ -273,11 +278,13 @@ layout_options! {
     align: ScrollAlign = ScrollAlign::Center,
 
     /// Where new strip items are inserted.
+    #[serde(alias = "insert_position")]
     insert_position: ScrollInsertPosition =
       ScrollInsertPosition::AfterFocused,
 
     /// How windows that are scrolled out of the viewport are kept out of
     /// view.
+    #[serde(alias = "offscreen_windows")]
     offscreen_windows: OffscreenWindows = OffscreenWindows::Park,
   }
 }
@@ -368,6 +375,7 @@ layout_options! {
   pub struct BspConfig, overrides BspConfigOverrides {
     /// How the direction of a new split is chosen when a window splits
     /// the focused window's space.
+    #[serde(alias = "automatic_scheme")]
     automatic_scheme: BspAutomaticScheme = BspAutomaticScheme::LongestSide,
   }
 }

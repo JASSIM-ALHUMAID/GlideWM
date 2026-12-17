@@ -151,9 +151,8 @@ fn recover_position(window: &NativeWindow) -> Result<()> {
 
   // SAFETY: The call only reads the HWND. An invalid monitor will
   // fail the subsequent working-area query.
-  let monitor = unsafe {
-    MonitorFromWindow(window.hwnd(), MONITOR_DEFAULTTONEAREST)
-  };
+  let monitor =
+    unsafe { MonitorFromWindow(window.hwnd(), MONITOR_DEFAULTTONEAREST) };
   let area = platform_impl::Display::new(monitor.0).working_area()?;
   let frame = window.frame_with_shadows()?;
   if let Some(target) = reachable_frame(&frame, &area) {

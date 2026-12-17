@@ -22,6 +22,10 @@ pub struct ParsedConfig {
   pub binding_modes: Vec<BindingModeConfig>,
   pub gaps: GapsConfig,
   pub general: GeneralConfig,
+
+  /// Access control for the local IPC interface.
+  pub ipc: IpcConfig,
+
   pub keybindings: Vec<KeybindingConfig>,
 
   /// Layout config shared by all workspaces.
@@ -55,6 +59,7 @@ struct RawParsedConfig {
   binding_modes: Vec<BindingModeConfig>,
   gaps: GapsConfig,
   general: GeneralConfig,
+  ipc: IpcConfig,
   keybindings: Vec<KeybindingConfig>,
   layout: LayoutsConfig,
   window_behavior: WindowBehaviorConfig,
@@ -75,6 +80,7 @@ impl RawParsedConfig {
       binding_modes,
       gaps,
       general,
+      ipc,
       keybindings,
       layout,
       window_behavior,
@@ -139,6 +145,7 @@ impl RawParsedConfig {
       binding_modes,
       gaps,
       general,
+      ipc,
       keybindings,
       layout,
       window_behavior,
@@ -193,13 +200,13 @@ struct RawWorkspaceConfig {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all(serialize = "camelCase"))]
+#[serde(rename_all = "camelCase")]
 pub struct BindingModeConfig {
   /// Name of the binding mode.
   pub name: String,
 
   /// Display name of the binding mode.
-  #[serde(default)]
+  #[serde(default, alias = "display_name")]
   pub display_name: Option<String>,
 
   /// Keybindings that will be active when the binding mode is active.
@@ -530,6 +537,15 @@ impl TryFrom<[f64; 4]> for AnimationCurve {
       );
     }
 
+    // Y coordinates may overshoot [0, 1] for bouncy easing, but a
+    // non-finite value would make every sampled frame invalid.
+    if !y1.is_finite() || !y2.is_finite() {
+      anyhow::bail!(
+        "Cubic bezier y coordinates must be finite, got \
+         '[{x1}, {y1}, {x2}, {y2}]'."
+      );
+    }
+
     Ok(Self { x1, y1, x2, y2 })
   }
 }
@@ -609,12 +625,13 @@ pub struct WindowStateDefaultsConfig {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default, rename_all(serialize = "camelCase"))]
+#[serde(default, rename_all = "camelCase")]
 pub struct FloatingStateConfig {
   /// Whether to center new floating windows.
   pub centered: bool,
 
   /// Whether to show floating windows as always on top.
+  #[serde(alias = "shown_on_top")]
   pub shown_on_top: bool,
 }
 
@@ -628,12 +645,13 @@ impl Default for FloatingStateConfig {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(default, rename_all(serialize = "camelCase"))]
+#[serde(default, rename_all = "camelCase")]
 pub struct FullscreenStateConfig {
   /// Whether to prefer fullscreen windows to be maximized.
   pub maximized: bool,
 
   /// Whether to show fullscreen windows as always on top.
+  #[serde(alias = "shown_on_top")]
   pub shown_on_top: bool,
 }
 
@@ -829,7 +847,7 @@ pub struct WorkspaceConfig {
 /// Workspaces inherit the values of this config and can override them
 /// individually (see [`LayoutOverrides`]).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields, rename_all(serialize = "camelCase"))]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct LayoutsConfig {
   /// Layout used by workspaces that don't set their own `layout`.
   pub default: WorkspaceLayout,
@@ -839,7 +857,10 @@ pub struct LayoutsConfig {
   ///
   /// When unset, the deprecated `general.layout_switch` is used as a
   /// fallback.
-  #[serde(skip_serializing_if = "Option::is_none")]
+  #[serde(
+    alias = "switch_behavior",
+    skip_serializing_if = "Option::is_none"
+  )]
   pub switch_behavior: Option<LayoutSwitchBehavior>,
 
   /// Options for the tiling layout.
@@ -858,7 +879,7 @@ pub struct LayoutsConfig {
 /// The tiling layout has no configurable options yet. The block exists
 /// so that future options have a home.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields, rename_all(serialize = "camelCase"))]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct TilingConfig {}
 
 /// Partial overrides for the layout options of a workspace.
@@ -867,7 +888,7 @@ pub struct TilingConfig {}
 /// its preferred options for every layout — even for layouts that it
 /// doesn't currently use.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields, rename_all(serialize = "camelCase"))]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct LayoutOverrides {
   /// Overrides for the options of the tiling layout.
   #[serde(default, deserialize_with = "deserialize_tiling_config")]
@@ -1106,6 +1127,73 @@ where
   }
 }
 
+/// Access control for the local IPC interface.
+///
+/// The interface only listens on loopback, but any local process can
+/// connect to it: these settings bound what a connected client may do.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct IpcConfig {
+  /// Permissions granted to connected clients.
+  pub permissions: Vec<IpcPermission>,
+
+  /// Browser origins allowed to connect over WebSocket.
+  ///
+  /// Non-browser clients (the CLI, status bars) don't send an `Origin`
+  /// header and aren't affected. An empty list blocks every browser page,
+  /// so a website can't drive the WM.
+  pub allowed_origins: Vec<String>,
+
+  /// Largest accepted request message, in bytes.
+  pub max_message_bytes: usize,
+
+  /// Largest number of concurrent IPC connections.
+  pub max_connections: usize,
+}
+
+impl Default for IpcConfig {
+  fn default() -> Self {
+    Self {
+      // Window control was available to every IPC client before
+      // permissions existed, so it stays enabled by default. Launching
+      // applications is the privileged one and must be opted into.
+      permissions: vec![
+        IpcPermission::ReadOnly,
+        IpcPermission::WindowControl,
+      ],
+      allowed_origins: Vec::new(),
+      max_message_bytes: 1024 * 1024,
+      max_connections: 16,
+    }
+  }
+}
+
+/// What a connected IPC client is allowed to do.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IpcPermission {
+  /// Queries and event subscriptions.
+  ReadOnly,
+
+  /// Window and workspace commands (focus, move, resize, layout).
+  WindowControl,
+
+  /// Launching applications with `shell-exec`.
+  ShellExec,
+}
+
+impl IpcPermission {
+  /// Name used in the config file and in errors.
+  #[must_use]
+  pub fn config_name(self) -> &'static str {
+    match self {
+      Self::ReadOnly => "read_only",
+      Self::WindowControl => "window_control",
+      Self::ShellExec => "shell_exec",
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use indoc::indoc;
@@ -1149,6 +1237,51 @@ mod tests {
       &[Key::OemMinus],
       "The previous preset is bound to the `-` key."
     );
+  }
+
+  /// IPC access defaults to the least privilege that keeps existing
+  /// automation working.
+  #[test]
+  fn ipc_defaults_to_least_privilege() {
+    let config = ParsedConfig::default();
+
+    assert!(config.ipc.permissions.contains(&IpcPermission::ReadOnly));
+    // Window control was available to every client before permissions.
+    assert!(config
+      .ipc
+      .permissions
+      .contains(&IpcPermission::WindowControl));
+    // Launching applications and browser pages must be opted into.
+    assert!(!config.ipc.permissions.contains(&IpcPermission::ShellExec));
+    assert_eq!(config.ipc.allowed_origins, Vec::<String>::new());
+
+    let config = parse_config(indoc! {r"
+      ipc:
+        permissions: ['read_only']
+        allowed_origins: ['https://example.com']
+      "})
+    .unwrap();
+
+    assert_eq!(config.ipc.permissions, vec![IpcPermission::ReadOnly]);
+    assert_eq!(
+      config.ipc.allowed_origins,
+      vec!["https://example.com".to_string()]
+    );
+  }
+
+  /// Overshooting y coordinates are valid easing, but a non-finite one
+  /// would poison every sampled frame.
+  #[test]
+  fn animation_curve_rejects_non_finite_y() {
+    for y in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+      assert!(AnimationCurve::try_from([0.22, y, 0.36, 1.0]).is_err());
+      assert!(AnimationCurve::try_from([0.22, 1.0, 0.36, y]).is_err());
+    }
+
+    // Finite overshoot is kept.
+    let curve = AnimationCurve::try_from([0.22, 1.4, 0.36, -0.4]).unwrap();
+    assert_eq!(curve.y1, 1.4);
+    assert_eq!(curve.y2, -0.4);
   }
 
   /// The cycle order in [`WorkspaceLayout::ALL`] must match what
@@ -1542,5 +1675,31 @@ mod tests {
               window_widht: 0.5
       "})
     .is_err());
+  }
+
+  /// The IPC JSON representation of the layout config decodes back into
+  /// the same value: camelCase is the wire spelling in both directions,
+  /// while the YAML spellings remain accepted as aliases.
+  #[test]
+  fn layout_config_round_trips_through_json() {
+    let config = LayoutsConfig {
+      default: WorkspaceLayout::Bsp,
+      switch_behavior: Some(LayoutSwitchBehavior::Reflow),
+      tiling: TilingConfig::default(),
+      scrolling: ScrollConfig {
+        window_width: ViewportFraction::constant(0.4),
+        align: ScrollAlign::Minimal,
+        insert_position: ScrollInsertPosition::Start,
+        ..ScrollConfig::default()
+      },
+      bsp: BspConfig {
+        automatic_scheme: BspAutomaticScheme::Alternate,
+      },
+    };
+
+    let json = serde_json::to_string(&config).unwrap();
+    let decoded: LayoutsConfig = serde_json::from_str(&json).unwrap();
+
+    assert_eq!(decoded, config);
   }
 }

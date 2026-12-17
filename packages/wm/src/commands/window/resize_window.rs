@@ -32,7 +32,10 @@ mod tests {
   };
 
   fn two_percent() -> LengthValue {
-    LengthValue { amount: 0.02, unit: LengthUnit::Percentage }
+    LengthValue {
+      amount: 0.02,
+      unit: LengthUnit::Percentage,
+    }
   }
 
   #[test]
@@ -44,14 +47,23 @@ mod tests {
       };
       for count in [2, 11, 51] {
         let (workspace, windows) = mock_scrolling_workspace(
-          axis, count, 0.7, &gaps, ScrollConfig::default(),
+          axis,
+          count,
+          0.7,
+          &gaps,
+          ScrollConfig::default(),
         );
         let mut state = WmState::mock();
         let tile = windows[0].clone().into();
         let horizontal = axis == TilingDirection::Horizontal;
-        let extent = layouts::scrolling::viewport_extent(&workspace).unwrap();
+        let extent =
+          layouts::scrolling::viewport_extent(&workspace).unwrap();
         let delta = |value| {
-          if horizontal { (Some(value), None) } else { (None, Some(value)) }
+          if horizontal {
+            (Some(value), None)
+          } else {
+            (None, Some(value))
+          }
         };
         let (width, height) = delta(two_percent());
         resize_window(&tile, width, height, &mut state).unwrap();
@@ -61,8 +73,10 @@ mod tests {
         resize_window(&tile, width, height, &mut state).unwrap();
         let relative = windows[0].tiling_size();
         let (width, height) = delta(LengthValue::from_px(100));
-        set_window_size(tile, width, height, &mut state).unwrap();
-        assert!((relative + windows[0].tiling_size() - 0.72).abs() < 0.00001);
+        set_window_size(&tile, width, height, &mut state).unwrap();
+        assert!(
+          (relative + windows[0].tiling_size() - 0.72).abs() < 0.00001
+        );
         #[allow(clippy::cast_precision_loss)]
         let expected = 0.72 - 100.0 / extent as f32;
         assert!((relative - expected).abs() < 0.00001);
@@ -96,7 +110,10 @@ mod tests {
     let _monitor = Monitor::mock().workspaces(vec![workspace]).call();
     let before = group.to_rect().unwrap().width();
     resize_window(
-      &leaf.into(), Some(LengthValue::from_px(40)), None, &mut WmState::mock(),
+      &leaf.into(),
+      Some(LengthValue::from_px(40)),
+      None,
+      &mut WmState::mock(),
     )
     .unwrap();
     assert_eq!(group.to_rect().unwrap().width(), before + 40);

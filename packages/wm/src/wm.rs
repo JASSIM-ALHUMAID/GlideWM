@@ -52,6 +52,14 @@ use crate::{
   wm_state::WmState,
 };
 
+/// Maximum number of animation updates that are applied before a single
+/// platform sync.
+///
+/// Bounds the work per event-loop iteration, so that a burst of updates
+/// can't starve input handling. Updates beyond the budget stay queued for
+/// the next iteration.
+const ANIMATION_UPDATE_BATCH: usize = 16;
+
 pub struct WindowManager {
   pub event_rx: mpsc::UnboundedReceiver<WmEvent>,
   pub exit_rx: mpsc::UnboundedReceiver<()>,
@@ -83,6 +91,10 @@ impl WindowManager {
 
   /// Applies an update from the animation worker.
   ///
+  /// Further updates that are already queued are applied in the same pass
+  /// (up to [`ANIMATION_UPDATE_BATCH`]), so that a burst of updates
+  /// results in one platform sync instead of one per update.
+  ///
   /// Covered windows are moved to their final position (the animation
   /// hides them first), and windows whose animation was aborted are
   /// redrawn to apply their final state.
@@ -91,31 +103,43 @@ impl WindowManager {
     update: AnimationUpdate,
     config: &mut UserConfig,
   ) -> anyhow::Result<()> {
-    let state = &mut self.state;
+    let Self {
+      state,
+      animation_rx,
+      ..
+    } = self;
 
-    let window = state
-      .container_by_id(update.window_id())
-      .and_then(|container| container.as_window_container().ok());
+    let updates = std::iter::once(update)
+      .chain(std::iter::from_fn(|| animation_rx.try_recv().ok()))
+      .take(ANIMATION_UPDATE_BATCH);
 
-    let outcome = state.animations.apply_update(update, window.as_ref());
+    for update in updates {
+      let window = state
+        .container_by_id(update.window_id())
+        .and_then(|container| container.as_window_container().ok());
 
-    if let Some(window) = window {
-      let mut needs_redraw = outcome.needs_redraw;
+      let outcome = state.animations.apply_update(update, window.as_ref());
 
-      if let Some(position) = outcome.position {
-        // Windows that can't be moved (e.g. elevated windows, when the WM
-        // isn't allowed to move them) aren't animated, since they'd snap
-        // back once the animation ends.
-        if let Err(err) =
-          apply_window_frame(&window, &position.rect, &position.z_order)
-        {
-          tracing::warn!("Failed to set animated window position: {err}");
-          needs_redraw |= state.animations.interrupt(window.id());
+      if let Some(window) = window {
+        let mut needs_redraw = outcome.needs_redraw;
+
+        if let Some(position) = outcome.position {
+          // Windows that can't be moved (e.g. elevated windows, when the
+          // WM isn't allowed to move them) aren't animated,
+          // since they'd snap back once the animation ends.
+          if let Err(err) =
+            apply_window_frame(&window, &position.rect, &position.z_order)
+          {
+            tracing::warn!(
+              "Failed to set animated window position: {err}"
+            );
+            needs_redraw |= state.animations.interrupt(window.id());
+          }
         }
-      }
 
-      if needs_redraw {
-        state.pending_sync.queue_container_to_redraw(window);
+        if needs_redraw {
+          state.pending_sync.queue_container_to_redraw(window);
+        }
       }
     }
 
@@ -599,7 +623,7 @@ impl WindowManager {
           if !window.has_custom_floating_placement() {
             if width.is_some() || height.is_some() {
               set_window_size(
-                window.clone(),
+                &window.clone(),
                 width.clone(),
                 height.clone(),
                 state,
@@ -743,7 +767,7 @@ impl WindowManager {
       InvokeCommand::Size(args) => {
         match subject_container.as_window_container() {
           Ok(window) => set_window_size(
-            window,
+            &window,
             args.width.clone(),
             args.height.clone(),
             state,
@@ -887,7 +911,7 @@ impl WindowManager {
   }
 
   /// Runs cleanup tasks when the WM is exiting.
-  pub(crate) fn cleanup(
+  pub fn cleanup(
     &mut self,
     config: &mut UserConfig,
     ipc_server: &mut IpcServer,

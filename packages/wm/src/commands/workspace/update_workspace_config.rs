@@ -61,10 +61,15 @@ pub fn update_workspace_config(
   // Activation, ordering and next/previous navigation all read this
   // ordered list. Keep the slot in place and leave the YAML untouched.
   if updated_config.name != current_config.name {
-    if let Some(index) = config.workspace_config_index(&current_config.name) {
-      config.value.workspaces[index].name.clone_from(&updated_config.name);
+    if let Some(index) =
+      config.workspace_config_index(&current_config.name)
+    {
+      config.value.workspaces[index]
+        .name
+        .clone_from(&updated_config.name);
     }
-    state.record_workspace_rename(&current_config.name, &updated_config.name);
+    state
+      .record_workspace_rename(&current_config.name, &updated_config.name);
   }
   state.set_workspace_config_override(updated_config);
 
@@ -134,6 +139,7 @@ mod tests {
     use crate::{
       commands::{
         container::attach_container,
+        general::update_workspace_configs,
         workspace::{activate_workspace, deactivate_workspace},
       },
       test_utils::mock_user_config,
@@ -148,7 +154,9 @@ mod tests {
       .workspaces(vec![Workspace::mock().call(), workspace.clone()])
       .call();
     attach_container(
-      &monitor.clone().into(), &state.root_container.clone().into(), None,
+      &monitor.clone().into(),
+      &state.root_container.clone().into(),
+      None,
     )
     .unwrap();
 
@@ -159,13 +167,19 @@ mod tests {
       keep_alive: None,
     };
     assert!(update_workspace_config(
-      &workspace, &mut state, &mut config, &rename("3"),
+      &workspace,
+      &mut state,
+      &mut config,
+      &rename("3"),
     )
     .is_err());
     state.recent_workspace_name = Some("2".to_owned());
     for name in ["work", "dev"] {
       update_workspace_config(
-        &workspace, &mut state, &mut config, &rename(name),
+        &workspace,
+        &mut state,
+        &mut config,
+        &rename(name),
       )
       .unwrap();
     }
@@ -176,8 +190,12 @@ mod tests {
     activate_workspace(Some("dev"), Some(monitor), &mut state, &config)
       .unwrap();
     let active = state.workspace_by_name("dev").unwrap();
-    assert_eq!(state.clear_workspace_config_overrides(), vec![active.id()]);
-    assert!(state.clear_workspace_config_overrides().is_empty());
+    let fresh = mock_user_config(
+      "workspaces: [{name: '1'}, {name: '2'}, {name: '3'}]",
+    );
+    update_workspace_configs(&mut state, &fresh).unwrap();
+    assert_eq!(active.config().name, "2");
+    assert!(state.workspace_config_override("dev").is_none());
     assert!(state.workspace_by_name("2").is_some());
     assert!(state.workspace_by_name("dev").is_none());
     assert_eq!(state.recent_workspace_name.as_deref(), Some("2"));

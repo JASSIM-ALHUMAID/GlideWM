@@ -123,6 +123,12 @@ With GlideWM running, open PowerShell in the portable folder or `target\release`
 
 The install scripts name the CLI `cli\glidewm.exe`. With that directory on your PATH, use `glidewm query workspaces` from a new shell.
 
+### IPC compatibility
+
+Use the CLI from the same build as the window manager. Custom clients connecting to `ws://127.0.0.1:6123` now send a versioned JSON request such as `{"protocolVersion":2,"args":["query","workspaces"]}`. Keep each argument separate, including workspace names with spaces. Subscriptions begin with a snapshot and can resynchronize after missed events.
+
+The [sample config](resources/assets/sample-config.yaml) enables queries, subscriptions and window control. IPC callers need explicit permission to use `shell-exec`. Browser origins are blocked by default. Permissions apply to new requests after a config reload. Restart GlideWM after changing allowed origins or connection and message limits.
+
 ## Migrating from GlazeWM
 
 GlideWM is an independent Windows fork of [GlazeWM](https://github.com/glzr-io/glazewm). Keep a copy of your original config and check these paths and keys when migrating.

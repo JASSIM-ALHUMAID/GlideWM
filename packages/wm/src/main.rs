@@ -6,7 +6,6 @@
   all(not(debug_assertions), target_os = "windows"),
   windows_subsystem = "windows"
 )]
-#![feature(iterator_try_collect)]
 
 #[cfg(target_os = "macos")]
 use std::io::IsTerminal;
@@ -19,6 +18,10 @@ use tracing_subscriber::{
   fmt::{self, writer::MakeWriterExt},
   layer::SubscriberExt,
 };
+use wm::{
+  ipc_server::IpcServer, sys_tray::SystemTray, user_config::UserConfig,
+  wm::WindowManager,
+};
 use wm_common::{AppCommand, InvokeCommand, Verbosity, WmEvent};
 #[cfg(target_os = "macos")]
 use wm_platform::DispatcherExtMacOs;
@@ -27,27 +30,6 @@ use wm_platform::{
   MouseEventKind, MouseListener, PlatformEvent, SingleInstance,
   WindowListener,
 };
-
-use crate::{
-  ipc_server::IpcServer, sys_tray::SystemTray, user_config::UserConfig,
-  wm::WindowManager,
-};
-
-mod animation;
-mod commands;
-mod events;
-mod ipc_server;
-mod layouts;
-mod models;
-mod pending_sync;
-mod sys_tray;
-mod traits;
-mod user_config;
-mod wm;
-mod wm_state;
-
-#[cfg(test)]
-mod test_utils;
 
 /// Main entry point for the application.
 ///
@@ -141,7 +123,7 @@ async fn start_wm(
 
   let mut wm = WindowManager::new(&mut config, dispatcher.clone())?;
 
-  let mut ipc_server = IpcServer::start().await?;
+  let mut ipc_server = IpcServer::start(&config.value.ipc).await?;
 
   // On macOS, update the current process' PATH variable so that
   // `shell-exec` can resolve programs defined in the shell's PATH. Skip if
@@ -225,7 +207,7 @@ async fn start_wm(
         tracing::debug!("Received animation update: {:?}", update);
         wm.process_animation_update(update, &mut config)
       }
-      _ = animation_deadline_interval.tick() => {
+      _ = animation_deadline_interval.tick(), if wm.state.animations.has_pending_deadlines() => {
         wm.process_animation_deadlines(&mut config)
       },
       _ = cleanup_interval.tick() => {
@@ -235,17 +217,11 @@ async fn start_wm(
           wm.state.cleanup_invalid_windows()
         }
       },
-      Some((
-        message,
-        response_tx,
-        disconnection_tx
-      )) = ipc_server.message_rx.recv() => {
-        tracing::info!("Received IPC message: {:?}", message);
+      Some(ipc_message) = ipc_server.message_rx.recv() => {
+        tracing::info!("Received IPC message: {:?}", ipc_message.request);
 
         if let Err(err) = ipc_server.process_message(
-          message,
-          &response_tx,
-          &disconnection_tx,
+          ipc_message,
           &mut wm,
           &mut config,
         ) {
@@ -254,11 +230,18 @@ async fn start_wm(
 
         Ok(())
       },
+      Some(request) = ipc_server.snapshot_rx.recv() => {
+        ipc_server.serve_snapshot_request(request, &wm);
+        Ok(())
+      },
       Some(wm_event) = wm.event_rx.recv() => {
         tracing::debug!("Received WM event: {:?}", wm_event);
 
+        let resumed =
+          matches!(&wm_event, WmEvent::PauseChanged { is_paused: false });
+
         // Disable mouse listener when the WM is paused.
-        if let WmEvent::PauseChanged { is_paused } = wm_event {
+        if let WmEvent::PauseChanged { is_paused } = &wm_event {
           let _ = mouse_listener.enable(!is_paused);
         }
 
@@ -290,6 +273,14 @@ async fn start_wm(
 
         if let Err(err) = ipc_server.process_event(wm_event) {
           tracing::error!("{:?}", err);
+        }
+
+        // Ordinary WM events are suppressed while paused, so subscribers
+        // reconcile from a snapshot once the WM resumes.
+        if resumed {
+          if let Err(err) = ipc_server.reconcile(&wm) {
+            tracing::error!("{:?}", err);
+          }
         }
 
         Ok(())

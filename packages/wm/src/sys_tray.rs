@@ -66,6 +66,11 @@ pub struct SystemTray {
 
 impl SystemTray {
   /// Install the system tray on the main thread after the run loop starts.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the tray icon can't be created, or if one of the toggles
+  /// shared with the tray's menu thread is poisoned.
   pub fn new(
     config_path: &Path,
     dispatcher: Dispatcher,

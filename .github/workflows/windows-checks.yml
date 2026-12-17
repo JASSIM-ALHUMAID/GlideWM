@@ -22,12 +22,20 @@ jobs:
           persist-credentials: false
 
       - name: Install the repository's Rust toolchain
-        run: rustup toolchain install --profile minimal
+        run: |
+          rustup toolchain install --profile minimal
+          rustup component add clippy rustfmt
 
-      - name: Test the WM, CLI, shared models and watcher
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Test the WM, CLI, IPC client, shared models and watcher
         shell: pwsh
         run: |
-          cargo test --locked -p wm -p wm-cli -p wm-common -p wm-watcher 2>&1 | Tee-Object -Variable lines
+          cargo test --locked -p wm -p wm-cli -p wm-ipc-client -p wm-common -p wm-watcher 2>&1 | Tee-Object -Variable lines
           $result = $LASTEXITCODE
           $lines | Select-String -Pattern '^test result:|^error|^ *-->|^test .*FAILED|panicked at|^assertion|^ *left:|^ *right:' |
             ForEach-Object { "    $_" } >> $env:GITHUB_STEP_SUMMARY

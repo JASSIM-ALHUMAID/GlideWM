@@ -42,6 +42,8 @@ mod behavior;
 
 pub(crate) mod bsp;
 
+mod geometry;
+
 pub(crate) mod groups;
 
 mod insertion;
@@ -53,6 +55,7 @@ pub(crate) mod tiling;
 use anyhow::Context;
 use behavior::LayoutBehavior;
 pub use behavior::{ChildOrigin, DirectChildResize, SplitChildFlattening};
+pub use geometry::{AxisSpan, GeometrySnapshot, WorkspaceGeometry};
 pub use insertion::InsertionPlan;
 use wm_common::{
   LayoutSwitchBehavior, WindowState, WorkspaceConfig, WorkspaceLayout,
@@ -455,22 +458,38 @@ pub fn clips_children_to_viewport(workspace: &Workspace) -> bool {
 /// viewport's edge. This pairs with hiding the window in
 /// `redraw_containers`: cloaking guards against peek-through while the
 /// cloak is applied (see `docs/scrolling-layout.md` §5).
+///
+/// `geometry` is reused across calls, so a full redraw lays out each
+/// affected workspace once instead of once per window.
 pub fn window_placement(
   window: &WindowContainer,
+  geometry: &mut GeometrySnapshot,
 ) -> anyhow::Result<WindowPlacement> {
+  let workspace = window.workspace();
+
+  // Best-effort: the snapshot is an optimization, and the direct path
+  // still works without it (e.g. when the workspace has no monitor).
+  if let Some(workspace) = &workspace {
+    _ = geometry.prepare(workspace);
+  }
+
   let rect = window
-    .to_rect()?
+    .to_rect_in(geometry)?
     .apply_delta(&window.total_border_delta()?, None);
 
   let WindowContainer::TilingWindow(window) = window else {
     return Ok(WindowPlacement::positioned(rect));
   };
 
-  let Some(workspace) = window.workspace() else {
+  let Some(workspace) = workspace else {
     return Ok(WindowPlacement::positioned(rect));
   };
 
-  behavior_of_workspace(&workspace).window_placement(window, rect)
+  behavior_of_workspace(&workspace).window_placement(
+    window,
+    rect,
+    geometry.workspace_geometry(&workspace),
+  )
 }
 
 /// Whether the scroll axis of a workspace config is applied as the
@@ -733,7 +752,11 @@ mod tests {
       .unwrap()
       .apply_delta(&window.total_border_delta().unwrap(), None);
 
-    let placement = window_placement(&window.clone().into()).unwrap();
+    let placement = window_placement(
+      &window.clone().into(),
+      &mut GeometrySnapshot::new(),
+    )
+    .unwrap();
 
     assert!(!placement.is_scrolled_out);
     assert_eq!(placement.rect, expected_rect);

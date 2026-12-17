@@ -61,7 +61,7 @@
 use std::{
   any::Any,
   cmp::Reverse,
-  collections::HashSet,
+  collections::{HashMap, HashSet},
   panic::{self, AssertUnwindSafe},
   sync::mpsc,
   time::{Duration, Instant},
@@ -482,12 +482,13 @@ impl<B: ThumbnailBackend> Worker<B> {
 
     let z_order = self.backend.z_order();
 
-    let rank = |handle: WindowId| {
-      z_order
-        .iter()
-        .position(|candidate| *candidate == handle)
-        .unwrap_or(usize::MAX)
-    };
+    // Rank every handle once. The first occurrence wins for duplicated
+    // handles, which matches `position` on the z-order vector.
+    let mut rank_by_handle = HashMap::with_capacity(z_order.len());
+
+    for (rank, handle) in z_order.iter().enumerate() {
+      rank_by_handle.entry(*handle).or_insert(rank);
+    }
 
     let mut current = (0..self.animations.len())
       .filter(|&index| self.animations[index].thumbnail.is_some())
@@ -496,12 +497,21 @@ impl<B: ThumbnailBackend> Worker<B> {
     current.sort_by_key(|&index| self.animations[index].registered_at);
 
     // Bottom-most windows are registered first. Windows that are gone
-    // from the z-order go to the bottom.
+    // from the z-order go to the bottom; the stable sort keeps them in
+    // registration order.
     let mut desired = current.clone();
 
     desired.sort_by_key(|&index| {
       let animation = &self.animations[index];
-      (Reverse(rank(animation.handle)), animation.registered_at)
+      (
+        Reverse(
+          rank_by_handle
+            .get(&animation.handle)
+            .copied()
+            .unwrap_or(usize::MAX),
+        ),
+        animation.registered_at,
+      )
     });
 
     let Some(first_misplaced) = current

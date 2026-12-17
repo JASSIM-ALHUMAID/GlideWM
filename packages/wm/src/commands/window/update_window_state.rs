@@ -92,11 +92,12 @@ fn set_tiling(
     let old_index = window.index();
     // A fresh plan counted the floating placeholder. Saved indices
     // already refer to the old tile's final slot.
-    let index = if saved.is_none() && source == *parent && old_index < index {
-      index - 1
-    } else {
-      index
-    };
+    let index =
+      if saved.is_none() && source == *parent && old_index < index {
+        index - 1
+      } else {
+        index
+      };
 
     replace_container(&tile, &source, old_index)?;
     move_container_within_tree(&tile, parent, index, state)
@@ -117,7 +118,9 @@ fn set_tiling(
       &tiling_window.clone().into(),
       slot.prev_tiling_size * scale,
     );
-  } else if layouts::layout_of_container(&parent) == WorkspaceLayout::Scrolling {
+  } else if layouts::layout_of_container(&parent)
+    == WorkspaceLayout::Scrolling
+  {
     layouts::on_child_attached(
       &tiling_window.clone().into(),
       &parent,
@@ -238,7 +241,9 @@ mod tests {
       },
       workspace::update_scroll_position,
     },
-    models::{Monitor, NonTilingWindow, SplitContainer, TilingWindow, Workspace},
+    models::{
+      Monitor, NonTilingWindow, SplitContainer, TilingWindow, Workspace,
+    },
     test_utils::mock_scrolling_workspace,
   };
 
@@ -320,7 +325,10 @@ mod tests {
       )
       .unwrap();
       let restored = update_window_state(
-        fullscreen, WindowState::Tiling, &mut state, &config,
+        fullscreen,
+        WindowState::Tiling,
+        &mut state,
+        &config,
       )
       .unwrap();
       let tile = restored.as_tiling_container().unwrap();
@@ -348,17 +356,21 @@ mod tests {
         workspace.retain_strip();
         pair.set_layout_group(Some(WorkspaceLayout::Bsp));
       }
-      let monitor = Monitor::mock()
-        .workspaces(vec![workspace.clone()])
-        .call();
+      let monitor =
+        Monitor::mock().workspaces(vec![workspace.clone()]).call();
       let mut state = WmState::mock();
       attach_container(
-        &monitor.into(), &state.root_container.clone().into(), None,
+        &monitor.into(),
+        &state.root_container.clone().into(),
+        None,
       )
       .unwrap();
       set_focused_descendant(&floating.clone().into(), None);
       let tile = update_window_state(
-        floating.into(), WindowState::Tiling, &mut state, &UserConfig::mock(),
+        floating.into(),
+        WindowState::Tiling,
+        &mut state,
+        &UserConfig::mock(),
       )
       .unwrap();
       assert_eq!(workspace.tiling_children().count(), 1);

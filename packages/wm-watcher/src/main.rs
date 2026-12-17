@@ -6,7 +6,14 @@
 
 use anyhow::Context;
 
-/// Waits independently of the WM's IPC server, including during pause.
+/// Waits for the WM process to exit and restores any windows it left
+/// hidden.
+///
+/// Recovery is property-based (see `wm_platform::recovery`), so it
+/// doesn't rely on IPC events: a window that was managed before the
+/// watcher started is still found through the markers on its handle. On a
+/// clean WM exit the WM has already restored its windows and cleared the
+/// markers, which leaves the watcher nothing to do.
 fn main() -> anyhow::Result<()> {
   tracing_subscriber::fmt().init();
 

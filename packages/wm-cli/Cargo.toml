@@ -25,3 +25,6 @@ tokio-tungstenite = { workspace = true }
 uuid = { workspace = true }
 wm-common = { path = "../wm-common" }
 wm-ipc-client = { path = "../wm-ipc-client" }
+
+[dev-dependencies]
+clap = { workspace = true }

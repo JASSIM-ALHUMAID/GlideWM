@@ -17,8 +17,8 @@ use wm_common::{
 use wm_platform::{Direction, Rect};
 
 use super::{
-  bsp, ChildOrigin, DirectChildResize, InsertionPlan, LayoutBehavior,
-  WindowPlacement,
+  bsp, AxisSpan, ChildOrigin, DirectChildResize, InsertionPlan,
+  LayoutBehavior, WindowPlacement, WorkspaceGeometry,
 };
 use crate::{
   commands::{
@@ -202,8 +202,9 @@ impl LayoutBehavior for ScrollingLayout {
     &self,
     window: &TilingWindow,
     rect: Rect,
+    geometry: Option<&WorkspaceGeometry>,
   ) -> anyhow::Result<WindowPlacement> {
-    placement(window, rect)
+    placement(window, rect, geometry)
   }
 
   fn initial_tiling_direction(
@@ -260,7 +261,7 @@ fn item_extent(item: &TilingContainer, viewport_extent: i32) -> i32 {
 
 /// Inner gap between adjacent strip items of a workspace, along its scroll
 /// axis.
-fn inner_gap(
+pub(super) fn inner_gap(
   workspace: &Workspace,
   item: &TilingContainer,
 ) -> anyhow::Result<i32> {
@@ -279,7 +280,7 @@ fn inner_gap(
 /// strip and the offset of an item don't each re-sum the items before it.
 /// Spans start at the beginning of the strip: the scroll offset and the
 /// viewport's position are not applied.
-struct StripLayout {
+pub(super) struct StripLayout {
   spans: Vec<AxisSpan>,
 }
 
@@ -289,7 +290,7 @@ impl StripLayout {
   /// A lone strip item always fills the entire viewport (like a single
   /// column in Niri). Its stored tiling size is kept as-is and applies
   /// again as soon as the workspace has more than one tiling child.
-  fn new(
+  pub(super) fn new(
     items: &[TilingContainer],
     viewport_extent: i32,
     inner_gap: i32,
@@ -314,6 +315,11 @@ impl StripLayout {
       .collect();
 
     Self { spans }
+  }
+
+  /// Span of each strip item, starting at the strip's start.
+  pub(super) fn spans(&self) -> &[AxisSpan] {
+    &self.spans
   }
 
   /// Total extent of the strip, including the inner gaps. `0` for an empty
@@ -356,39 +362,6 @@ pub fn clamp_scroll_offset(workspace: &Workspace) -> anyhow::Result<bool> {
     .clamp(0, max_scroll_offset(workspace)?);
 
   Ok(workspace.set_scroll_offset(clamped))
-}
-
-/// Start and extent of a range along the scroll axis, in pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AxisSpan {
-  start: i32,
-  extent: i32,
-}
-
-impl AxisSpan {
-  /// Span of `rect` along the given scroll axis.
-  fn of_rect(rect: &Rect, axis: TilingDirection) -> Self {
-    match axis {
-      TilingDirection::Horizontal => Self {
-        start: rect.x(),
-        extent: rect.width(),
-      },
-      TilingDirection::Vertical => Self {
-        start: rect.y(),
-        extent: rect.height(),
-      },
-    }
-  }
-
-  /// Position just beyond the end of the span.
-  fn end(self) -> i32 {
-    self.start + self.extent
-  }
-
-  /// Position of the middle of the span.
-  fn center(self) -> i32 {
-    self.start + self.extent / 2
-  }
 }
 
 /// Distance that the scroll offset must change by to bring `item` into
@@ -614,6 +587,7 @@ const PARK_MARGIN_PX: i32 = 64;
 pub(super) fn placement(
   window: &TilingWindow,
   rect: Rect,
+  geometry: Option<&WorkspaceGeometry>,
 ) -> anyhow::Result<WindowPlacement> {
   let is_positioned = || WindowPlacement {
     rect: rect.clone(),
@@ -629,7 +603,10 @@ pub(super) fn placement(
     return Ok(is_positioned());
   }
 
-  let viewport_rect = workspace.to_rect()?;
+  let viewport_rect = match geometry {
+    Some(geometry) => geometry.viewport().clone(),
+    None => workspace.to_rect()?,
+  };
 
   let (rect, is_scrolled_out) = match workspace.tiling_direction() {
     TilingDirection::Horizontal => {
@@ -677,7 +654,14 @@ pub(super) fn placement(
       == OffscreenWindows::Park;
 
   let parked_rect = is_parked
-    .then(|| parked_rect(&workspace, &rect, &viewport_rect))
+    .then(|| {
+      parked_rect(
+        &workspace,
+        &rect,
+        &viewport_rect,
+        geometry.and_then(WorkspaceGeometry::virtual_screen),
+      )
+    })
     .flatten();
 
   Ok(WindowPlacement {
@@ -691,21 +675,17 @@ pub(super) fn placement(
 /// at, on the side of the viewport that it's scrolled out of.
 ///
 /// `clamped_rect` is the window's rect clamped just beyond the viewport's
-/// edge. Returns `None` if the workspace isn't attached to a monitor.
+/// edge, and `screen` the bounds of all monitors if the caller already
+/// resolved them. Returns `None` if the workspace isn't attached to a
+/// monitor.
 fn parked_rect(
   workspace: &Workspace,
   clamped_rect: &Rect,
   viewport_rect: &Rect,
+  screen: Option<Rect>,
 ) -> Option<Rect> {
-  let Container::Root(root) = workspace.monitor()?.parent()? else {
-    return None;
-  };
-
-  let screen = root
-    .monitors()
-    .iter()
-    .map(|monitor| monitor.native_properties().bounds)
-    .reduce(|bounds, monitor_bounds| bounds.union(&monitor_bounds))?;
+  let screen =
+    screen.or_else(|| super::geometry::virtual_screen(workspace))?;
 
   Some(match workspace.tiling_direction() {
     TilingDirection::Horizontal => {
@@ -910,7 +890,9 @@ fn move_child_in_direction(
         .queue_container_to_redraw(window.clone());
 
       if window.focus_index() == 0 {
-        state.pending_sync.queue_workspace_to_rescroll(workspace.clone());
+        state
+          .pending_sync
+          .queue_workspace_to_rescroll(workspace.clone());
       }
 
       return Ok(());
@@ -1007,7 +989,7 @@ mod tests {
     // Fully out of view to the right: clamp so that the left edge of
     // the window is flush with the viewport's right edge.
     let rect = Rect::from_xy(3000, 0, 840, 1000);
-    let result = placement(window, rect).unwrap();
+    let result = placement(window, rect, None).unwrap();
     assert!(result.is_scrolled_out);
     assert_eq!(result.rect.x(), 1680);
     assert_eq!(result.rect.width(), 840);
@@ -1015,13 +997,13 @@ mod tests {
     // Fully out of view to the left: clamp so that the right edge of
     // the window is flush with the viewport's left edge.
     let rect = Rect::from_xy(-2000, 0, 840, 1000);
-    let result = placement(window, rect).unwrap();
+    let result = placement(window, rect, None).unwrap();
     assert!(result.is_scrolled_out);
     assert_eq!(result.rect.right, 0);
 
     // Partially visible windows keep their natural rect.
     let rect = Rect::from_xy(1500, 0, 840, 1000);
-    let result = placement(window, rect).unwrap();
+    let result = placement(window, rect, None).unwrap();
     assert!(!result.is_scrolled_out);
     assert_eq!(result.rect.x(), 1500);
   }
@@ -1053,7 +1035,7 @@ mod tests {
     let window = &windows[0];
 
     let result =
-      placement(window, Rect::from_xy(3000, 0, 840, 1000)).unwrap();
+      placement(window, Rect::from_xy(3000, 0, 840, 1000), None).unwrap();
     let parked = result.parked_rect.clone().unwrap();
 
     // The window appears just beyond the viewport, but is parked beyond
@@ -1065,12 +1047,12 @@ mod tests {
     assert_eq!(result.window_rect(), &parked);
 
     let result =
-      placement(window, Rect::from_xy(-2000, 0, 840, 1000)).unwrap();
+      placement(window, Rect::from_xy(-2000, 0, 840, 1000), None).unwrap();
     assert!(result.parked_rect.unwrap().right < screen.left);
 
     // Windows in view aren't parked.
     let result =
-      placement(window, Rect::from_xy(0, 0, 840, 1000)).unwrap();
+      placement(window, Rect::from_xy(0, 0, 840, 1000), None).unwrap();
     assert!(result.parked_rect.is_none());
   }
 
@@ -1085,7 +1067,8 @@ mod tests {
     );
 
     let result =
-      placement(&windows[0], Rect::from_xy(3000, 0, 840, 1000)).unwrap();
+      placement(&windows[0], Rect::from_xy(3000, 0, 840, 1000), None)
+        .unwrap();
 
     assert!(result.parked_rect.is_none());
     assert!(result.is_hidden_by_layout());
@@ -1106,7 +1089,7 @@ mod tests {
     // Fully out of view at the bottom: clamp so that the top edge of
     // the window is flush with the viewport's bottom edge.
     let rect = Rect::from_xy(0, 3000, 1680, 500);
-    let result = placement(window, rect).unwrap();
+    let result = placement(window, rect, None).unwrap();
     assert!(result.is_scrolled_out);
     assert_eq!(result.rect.y(), 1000);
     assert_eq!(result.rect.height(), 500);
@@ -1114,7 +1097,7 @@ mod tests {
     // Fully out of view at the top: clamp so that the bottom edge of
     // the window is flush with the viewport's top edge.
     let rect = Rect::from_xy(0, -2000, 1680, 500);
-    let result = placement(window, rect).unwrap();
+    let result = placement(window, rect, None).unwrap();
     assert!(result.is_scrolled_out);
     assert_eq!(result.rect.bottom, 0);
   }

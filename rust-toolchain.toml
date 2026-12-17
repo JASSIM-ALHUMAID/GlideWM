@@ -1,2 +1,5 @@
 [toolchain]
-channel = "nightly"
+# Pinned to a known-good nightly instead of rolling: a new nightly can add
+# lints or change codegen without warning. Update deliberately, and run the
+# checks in `.github/workflows/windows-checks.yml` before bumping.
+channel = "nightly-2026-10-21"

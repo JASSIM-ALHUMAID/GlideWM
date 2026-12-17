@@ -19,6 +19,7 @@ use crate::{
     monitor::{add_monitor, move_bounded_workspaces_to_new_monitor},
     window::{manage_window, unmanage_window},
   },
+  layouts::GeometrySnapshot,
   models::{
     Container, Monitor, NativeMonitorProperties, RootContainer,
     WindowContainer, Workspace, WorkspaceTarget,
@@ -154,6 +155,24 @@ impl WmState {
     self.workspace_config_overrides.get(name)
   }
 
+  /// Snapshot of all runtime workspace config overrides.
+  ///
+  /// Pass it to [`WmState::restore_workspace_config_overrides`] to roll a
+  /// failed operation back.
+  pub fn workspace_config_overrides_snapshot(
+    &self,
+  ) -> HashMap<String, WorkspaceConfig> {
+    self.workspace_config_overrides.clone()
+  }
+
+  /// Replaces all runtime workspace config overrides with a snapshot.
+  pub fn restore_workspace_config_overrides(
+    &mut self,
+    overrides: HashMap<String, WorkspaceConfig>,
+  ) {
+    self.workspace_config_overrides = overrides;
+  }
+
   /// Carry the file identity and recent-workspace target across a rename.
   pub fn record_workspace_rename(&mut self, old: &str, new: &str) {
     let original = self
@@ -161,7 +180,9 @@ impl WmState {
       .remove(old)
       .unwrap_or_else(|| old.to_owned());
     if original != new {
-      self.workspace_original_names.insert(new.to_owned(), original);
+      self
+        .workspace_original_names
+        .insert(new.to_owned(), original);
     }
     if self.recent_workspace_name.as_deref() == Some(old) {
       self.recent_workspace_name = Some(new.to_owned());
@@ -169,35 +190,28 @@ impl WmState {
     self.remove_workspace_config_override(old);
   }
 
-  /// Clears session overrides and returns active workspace IDs whose
-  /// names changed so subscribers can be notified after reload.
-  ///
-  /// Used on config reload, which re-syncs workspace configs from the
-  /// user's config file.
-  pub fn clear_workspace_config_overrides(&mut self) -> Vec<Uuid> {
-    let mut renamed = Vec::new();
-    self.workspace_config_overrides.clear();
-    let names = std::mem::take(&mut self.workspace_original_names);
-    if names.is_empty() {
-      return renamed;
-    }
+  /// Resolve a session name without mutating the live workspace while
+  /// the reload is still being planned.
+  pub(crate) fn workspace_file_name<'a>(
+    &'a self,
+    name: &'a str,
+  ) -> &'a str {
+    self
+      .workspace_original_names
+      .get(name)
+      .map_or(name, String::as_str)
+  }
 
-    // Match active workspaces to their original slots before the fresh
-    // YAML is applied, including when several workspaces were renamed.
-    for workspace in self.workspaces() {
-      let mut config = workspace.config();
-      if let Some(original) = names.get(&config.name) {
-        renamed.push(workspace.id());
-        config.name.clone_from(original);
-        workspace.set_config(config);
-      }
-    }
+  /// Drop session overrides after the reload has applied every name.
+  /// A restored name can itself be another workspace's former alias.
+  pub fn clear_workspace_config_overrides(&mut self) {
+    self.workspace_config_overrides.clear();
     if let Some(recent) = &mut self.recent_workspace_name {
-      if let Some(original) = names.get(recent.as_str()) {
+      if let Some(original) = self.workspace_original_names.get(recent) {
         recent.clone_from(original);
       }
     }
-    renamed
+    self.workspace_original_names.clear();
   }
 
   /// Populates the initial WM state by creating containers for all
@@ -285,12 +299,21 @@ impl WmState {
     workspaces
   }
 
-  pub fn windows(&self) -> Vec<WindowContainer> {
+  /// Iterates over all windows in the container tree, in tree order.
+  ///
+  /// Unlike [`WmState::windows`], this doesn't collect the windows, so
+  /// callers that stop at the first match don't walk the rest of the tree.
+  pub fn windows_iter(
+    &self,
+  ) -> impl Iterator<Item = WindowContainer> + '_ {
     self
       .root_container
       .descendants()
       .filter_map(|container| container.try_into().ok())
-      .collect()
+  }
+
+  pub fn windows(&self) -> Vec<WindowContainer> {
+    self.windows_iter().collect()
   }
 
   /// Gets the monitor that encompasses the largest portion of a given
@@ -428,13 +451,15 @@ impl WmState {
   }
 
   /// Gets window that corresponds to the given `NativeWindow`.
+  ///
+  /// Stops at the first match instead of collecting every window, since
+  /// this runs on every pointer move (see `handle_mouse_move`).
   pub fn window_from_native(
     &self,
     native_window: &NativeWindow,
   ) -> Option<WindowContainer> {
     self
-      .windows()
-      .into_iter()
+      .windows_iter()
       .find(|window| &*window.native() == native_window)
   }
 
@@ -646,7 +671,24 @@ impl WmState {
   /// Gets the currently focused container. This can either be a window or
   /// a workspace without any descendant windows.
   pub fn focused_container(&self) -> Option<Container> {
-    self.root_container.descendant_focus_order().next()
+    let mut current: Container = self.root_container.clone().into();
+
+    // Descend along the focus order instead of building the full
+    // descendant order, which would resolve every sibling of every level.
+    loop {
+      let Some(next) = current.child_focus_order().next() else {
+        // A container without children (e.g. an empty workspace) is the
+        // focused one, unless it's the root itself.
+        return (current.id() != self.root_container.id())
+          .then_some(current);
+      };
+
+      if !next.has_children() {
+        return Some(next);
+      }
+
+      current = next;
+    }
   }
 
   /// Emits a WM event through an MSPC channel.
@@ -733,11 +775,18 @@ impl WmState {
     origin_container: &Container,
     point: &Point,
   ) -> Vec<Container> {
+    let mut geometry = GeometrySnapshot::new();
+
+    if let Some(workspace) = origin_container.workspace() {
+      // Best-effort: the direct path still works without a snapshot.
+      _ = geometry.prepare(&workspace);
+    }
+
     origin_container
       .descendants()
       .filter(|descendant| {
         descendant
-          .to_rect()
+          .to_rect_in(&geometry)
           .is_ok_and(|rect| rect.contains_point(point))
       })
       .collect()
@@ -816,6 +865,119 @@ mod tests {
 
     assert!(state.workspace_config_override("1").is_some());
     assert!(state.workspace_config_override("2").is_none());
+  }
+
+  /// A monitor with the given workspaces attached, itself attached to the
+  /// state's root container.
+  fn mock_monitor(
+    state: &mut WmState,
+    workspaces: Vec<crate::models::Workspace>,
+  ) -> crate::models::Monitor {
+    use crate::{commands::container::attach_container, models::Monitor};
+
+    let monitor = Monitor::mock().workspaces(workspaces).call();
+
+    attach_container(
+      &monitor.clone().into(),
+      &state.root_container.clone().into(),
+      None,
+    )
+    .unwrap();
+
+    monitor
+  }
+
+  #[test]
+  fn reload_restores_session_names_once_and_reserves_each_slot() {
+    use crate::{
+      commands::general::update_workspace_configs,
+      test_utils::mock_user_config,
+    };
+
+    let mut state = WmState::mock();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    state.event_tx = tx;
+    let first = Workspace::mock().name("dev".into()).call();
+    let second = Workspace::mock().name("old".into()).call();
+    let third = Workspace::mock().name("gone".into()).call();
+    mock_monitor(
+      &mut state,
+      vec![first.clone(), second.clone(), third.clone()],
+    );
+    state.record_workspace_rename("2", "dev");
+    state.recent_workspace_name = Some("dev".into());
+    state.has_initialized = true;
+
+    let config = mock_user_config(
+      "workspaces: [{name: '1'}, {name: '2'}, {name: '3'}]",
+    );
+    update_workspace_configs(&mut state, &config).unwrap();
+    assert_eq!(first.config().name, "2");
+    assert_eq!(second.config().name, "1");
+    assert_eq!(third.config().name, "3");
+    assert_eq!(state.recent_workspace_name.as_deref(), Some("2"));
+    for _ in 0..3 {
+      assert!(matches!(
+        rx.try_recv(),
+        Ok(WmEvent::WorkspaceUpdated { .. })
+      ));
+    }
+    update_workspace_configs(&mut state, &config).unwrap();
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn focused_container_of_an_empty_workspace_is_the_workspace() {
+    let mut state = WmState::mock();
+    let workspace = crate::models::Workspace::mock().call();
+
+    mock_monitor(&mut state, vec![workspace.clone()]);
+
+    assert_eq!(
+      state.focused_container().unwrap().id(),
+      workspace.id(),
+      "An empty workspace has no descendant window to be focused."
+    );
+  }
+
+  #[test]
+  fn focused_container_matches_the_descendant_focus_order() {
+    let mut state = WmState::mock();
+    let workspace = crate::models::Workspace::mock().call();
+
+    mock_monitor(&mut state, vec![workspace.clone()]);
+
+    // A split nested in the workspace, plus a direct window, so the
+    // descent has to go through more than one level.
+    let split = crate::models::SplitContainer::mock()
+      .tiling_containers(vec![
+        crate::models::TilingWindow::mock().call().into(),
+        crate::models::TilingWindow::mock().call().into(),
+      ])
+      .call();
+
+    for container in [
+      split.into(),
+      crate::models::TilingWindow::mock().call().into(),
+    ] {
+      crate::commands::container::attach_container(
+        &container,
+        &workspace.clone().into(),
+        None,
+      )
+      .unwrap();
+    }
+
+    // The descending implementation must agree with the full traversal it
+    // replaced, for whatever the focus order currently is.
+    let expected = state.root_container.descendant_focus_order().next();
+    let focused = state.focused_container();
+
+    assert_eq!(
+      focused.as_ref().map(CommonGetters::id),
+      expected.as_ref().map(CommonGetters::id)
+    );
+    assert!(focused.unwrap().as_window_container().is_ok());
   }
 
   #[test]
