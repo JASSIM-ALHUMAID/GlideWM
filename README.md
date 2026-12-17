@@ -1,156 +1,131 @@
 <div align="center">
 
-  <br>
-  <img src="./resources/assets/icon.png" width="160" alt="GlideWM logo" />
-  <br>
+<img src="./resources/assets/icon.png" width="88" alt="" />
 
 # GlideWM
 
-**A tiling window manager for Windows inspired by i3wm.**
+**A keyboard-driven window manager for Windows. Scroll through windows, split tiles, and give each workspace its own layout.**
 
-[![Discord invite][discord-badge]][discord-link]
-[![Downloads][downloads-badge]][downloads-link]
+[![Windows checks](https://github.com/JASSIM-ALHUMAID/GlideWM/actions/workflows/windows-checks.yml/badge.svg?branch=my-glide)](https://github.com/JASSIM-ALHUMAID/GlideWM/actions/workflows/windows-checks.yml?query=branch%3Amy-glide)
 
-GlideWM lets you easily organize windows and adjust their layout on the fly by using keyboard-driven commands.
+[Installation](#installation) · [Shortcuts](#default-keybindings) · [Configuration](#config-documentation) · [Migration](#migrating-from-glazewm) · [FAQ](#faq) · [Contributing](CONTRIBUTING.md)
 
-[Installation](#installation) •
-[What's new](#whats-new) •
-[Migrating from GlazeWM](#migrating-from-glazewm) •
-[Default keybindings](#default-keybindings) •
-[Config documentation](#config-documentation) •
-[FAQ](#faq) •
-[Contributing ↗](CONTRIBUTING.md)
+[![Animated walkthrough of a vertical strip switching to horizontal, followed by a BSP workspace split](./resources/assets/glidewm-preview.webp)](https://github.com/JASSIM-ALHUMAID/GlideWM/raw/refs/heads/my-glide/resources/assets/GlideWM.mp4)
 
-![Demo video][demo-video]
+[**Download the 24-second walkthrough with sound**](https://github.com/JASSIM-ALHUMAID/GlideWM/raw/refs/heads/my-glide/resources/assets/GlideWM.mp4) · Animated illustration · MP4 · 4 MB
 
 </div>
 
-> The demo video is inherited from GlazeWM, so it shows the original's tiling layout.
+## Three layouts, one keyboard
 
-> [!NOTE]
-> **GlideWM is a fork of [GlazeWM](https://github.com/glzr-io/glazewm)**, the original tiling
-> window manager for Windows by Glzr Software.
->
-> It began as a personal fork and grew into its own thing: a pluggable layout system, a
-> niri-style scrolling layout, and animations driven by live compositor thumbnails. GlideWM
-> is not affiliated with or endorsed by the GlazeWM authors.
->
-> GlideWM builds on top of GlazeWM, so everything that works upstream works here too. If you
-> hit a bug, check whether it reproduces on upstream GlazeWM first.
->
-> **GlideWM is Windows only.** The upstream project also supports macOS, but this fork
-> doesn't build, package, or support it. The macOS code is still in the tree, inherited from
-> upstream, and is left untouched so that upstream changes stay easy to merge.
+Open a browser between your editor and terminal on a scrolling workspace. The browser gets its own space while the other windows keep their size. Press **Alt+J** to move down the strip, **Alt+V** to turn it sideways, then **Alt+L** to move right.
+
+| Layout | Where the next window goes | Try it for |
+| --- | --- | --- |
+| **Scrolling** | Next to the focused window in a vertical or horizontal strip. Focus brings it into view. | Keeping several documents at a comfortable reading size |
+| **BSP** | Into half of the focused tile. By default, the longer side splits. | A large editor beside a browser and terminal stacked together |
+| **Tiling** | Into a shared row or column. Change direction to start a nested split. | Comparing a few windows on one screen |
+
+**Alt+Shift+V** cycles layouts. The default `keep` setting preserves the existing arrangement and applies the new layout to incoming windows. Use `layout.switch_behavior: reflow` to rearrange the open windows immediately.
+
+### Try the walkthrough
+
+The [sample config](resources/assets/sample-config.yaml) starts with vertical scrolling and animations off. To reproduce the walkthrough, edit the matching sections of your config as shown below. Keep any other workspaces and keybindings you use.
+
+```yaml
+general:
+  hide_method: cloak
+  animations:
+    enabled: true
+
+layout:
+  default: scrolling
+  switch_behavior: keep
+  scrolling:
+    axis: vertical
+    align: center
+    window_height: 0.7
+    window_width: 0.7
+
+workspaces:
+  - name: '1'
+  - name: '2'
+    layout: bsp
+  - name: '3'
+    layout: tiling
+```
+
+Reload with **Alt+Shift+R**. On workspace 1, open three windows and try the strip shortcuts above. Switch to workspace 2 with **Alt+2**, open two windows, focus the right one, then press **Alt+Enter** to split it with a command prompt. Press **Alt+F** twice to go fullscreen and return. **Alt+1** brings you back to the strip.
 
 ## What's new
 
-### Layouts
-
-GlazeWM had exactly one layout: a set of splitting containers that share the viewport.
-GlideWM replaces that with a pluggable layout system, so a workspace can be arranged in
-several different ways.
-
-- **Scrolling layout** (inspired by [niri](https://github.com/YaLTeR/niri) and
-  [PaperWM](https://github.com/paperwm/PaperWM)). Windows form a strip along an axis, and the
-  viewport scrolls to keep the focused window in view. New windows are inserted next to the
-  focused one, and can be cycled through a set of preset sizes with `alt+r` then `+` / `-`.
-- **BSP layout** (like [bspwm](https://github.com/baskerville/bspwm)). Windows form a binary
-  tree of splits; inserting a window splits the focused window's space in half.
-- **Per-workspace layouts.** Each workspace picks its own layout, and can override
-  individual layout options without repeating the rest.
-- **One global `layout` block.** Layout options are configured once and inherited by every
-  workspace, so a config that sets up nine workspaces doesn't set up the same scrolling
-  options nine times.
-- **Runtime layout switching.** `set-layout` sets a workspace's layout, `cycle-layout` cycles
-  through the available ones. Switches apply to the session; the config decides what a
-  workspace uses on startup.
-- **Layout switch behavior.** Whether existing windows are rearranged into the new layout
-  (`reflow`) or keep their arrangement (`keep`) is now configurable.
-
-New commands: `set-layout`, `cycle-layout`, `scroll`, `cycle-preset-size`, `center-focused`,
-`toggle-tiling-direction`.
-
-### Animations
-
-GlazeWM moves real windows around, which is why window animations were either absent or
-glitchy. GlideWM animates **live compositor thumbnails** instead, and keeps the real window
-cloaked for the duration of the animation. The animation stays smooth no matter how busy the
-application is, because the compositor is only ever asked to draw a thumbnail.
-
-- **Workspace switch animations**: `slide`, `slide_vert`, or `fade`, with a direction, a
-  duration, and a cubic-bezier easing curve.
-- **Window open animations**: `slide`, `slide_vert`, `popin`, or `fade`.
-- **Window move animations**: windows that change position or size animate into place
-  instead of snapping. Windows that are already animating redirect to their new position
-  rather than restarting.
-
-Animations require `hide_method: 'cloak'`. Windows that an external tool animates (e.g. the
-Windhawk "Hyprland Animations" mod) are left to that tool.
-
-### Everything else
-
-- **Parked offscreen windows.** With `offscreen_windows: 'park'`, windows that scroll out of
-  view are moved beyond the edges of all monitors instead of being hidden, so they stay in
-  Alt+Tab and the taskbar. Picking one in Alt+Tab scrolls it into view.
-- **A single layout config.** `general.layout_switch`, `workspaces[].scroll`, and
-  `workspaces[].bsp` are consolidated into the global `layout` block, with per-workspace
-  overrides in `layout_overrides`. The old keys still work, but are deprecated.
-- **Sensible defaults.** The scrolling layout, a vertical axis, centered scrolling, and
-  `keep` as the layout switch behavior are the out-of-the-box defaults.
-- **A local install script.** `resources/scripts/install-local.ps1` builds a signed
-  UIAccess build, installs it, registers it for login, and launches it.
+- **Scrolling and resizing.** Moving a focused tile keeps it in view. Manual scrolling stays put until focus or layout changes. Percentage steps use the viewport even on long strips.
+- **Fullscreen and floating.** Returning to the strip restores the previous size. In BSP, GlideWM checks whether the saved slot still fits before choosing a new split.
+- **Session changes.** A renamed workspace keeps its position even if it closes while empty. Reloading restores the names from disk and updates subscribers.
+- **Pause and recovery.** Pausing settles animations. Resuming reapplies the layout. A separate watcher can reveal hidden windows and bring parked windows back after a crash.
+- **Optional animation.** Desktop Window Manager (DWM) thumbnails animate workspace switches, window opens and moves. Configure each transition in [Animations](#config-animations).
 
 ## Installation
 
-GlideWM is **Windows only**, and is built and installed from source. It needs a Rust
-toolchain. Install it with [rustup](https://rustup.rs), since the build requires nightly.
+The portable build targets **Windows x64**. Exit any running window manager before starting another copy. GlideWM can rearrange windows that are already open.
 
-```sh
-git clone https://github.com/JASSIM-ALHUMAID/glazewm.git
-cd glazewm
-./resources/scripts/install-local.ps1
+### Try a portable build
+
+1. Open [Windows checks for my-glide](https://github.com/JASSIM-ALHUMAID/GlideWM/actions/workflows/windows-checks.yml?query=branch%3Amy-glide). Sign in to GitHub and choose a successful run from the last seven days.
+2. Download **GlideWM-Windows-x64** under **Artifacts** and extract the ZIP. Keep `glidewm.exe`, `glidewm-watcher.exe` and `glidewm-cli.exe` together.
+3. Run `glidewm.exe`. On first launch it creates `%USERPROFILE%\.glidewm\config.yaml` if the file is missing. **Alt+Shift+P** pauses or resumes management. **Alt+Shift+E** exits.
+
+The unsigned portable build manages ordinary desktop apps. For a tagged build, see [Releases](https://github.com/JASSIM-ALHUMAID/GlideWM/releases). Older releases may lack features documented here.
+
+<details>
+<summary>Test the layouts without editing your normal config</summary>
+
+The checks artifact includes [layout-test.yaml](resources/assets/layout-test.yaml), a separate four-workspace profile with animations enabled. Exit GlideWM, open PowerShell in the extracted folder and run
+
+```powershell
+.\glidewm.exe start --config .\layout-test.yaml
 ```
 
-That's the whole thing. The script builds the release binaries, creates a self-signed
-code-signing certificate, signs the binaries with it, copies them to
-`C:\Program Files\GlideWM`, registers GlideWM to start on login, and launches it. It needs
-administrator rights, so it will show one UAC prompt.
+Use **Alt+1** for scrolling, **Alt+2** for BSP and **Alt+4** for tiling. This profile has its own shortcuts, listed in the file. Launch apps yourself. Exit with **Alt+Shift+E**, then start normally to use your regular config again.
 
-The build is incremental, so re-running the script after a `git pull` only rebuilds what
-changed. Pass `-SkipBuild` to install the binaries that are already in `target\release`.
+</details>
 
-The `ui_access` feature is what lets GlideWM manage elevated windows (such as Task
-Manager) without running as administrator itself. It needs a *trusted* signature, which is
-what the self-signed certificate is for. That's why the script installs the binaries into
-Program Files and trusts the certificate machine-wide. The certificate's private key is
-kept in the machine store, where only administrators can use it, so nothing running as
-your user can sign code with it. Signing happens in the elevated step.
+### Build from source
 
-If you don't want a UAC prompt and can live without managing elevated windows, run
-`./resources/scripts/install-local-user.ps1` instead. It builds without `ui_access`, copies
-the binaries to `%LOCALAPPDATA%\Programs\GlideWM`, adds the CLI to your user `PATH`,
-registers GlideWM for login, and launches it, all without administrator rights.
+Install Git, [Rust via rustup](https://rustup.rs/) and Visual Studio Build Tools with the **Desktop development with C++** workload and Windows SDK. The repository selects nightly Rust. Run these commands in PowerShell.
 
-The script is currently the only supported way to install GlideWM. The WiX installer
-sources in `resources/wix` are kept, but no installer is built or published, since an
-installer without a trusted (paid) code-signing certificate can't grant UIAccess. Zebar is
-no longer bundled; install it separately if you want it.
+```powershell
+git clone --branch my-glide https://github.com/JASSIM-ALHUMAID/GlideWM.git
+cd GlideWM
+cargo build --release --locked -p wm -p wm-watcher -p wm-cli
+.\target\release\glidewm.exe
+```
+
+### Install for daily use
+
+Run one script from the repository root. Both scripts build, register GlideWM to start at login and launch it.
+
+| PowerShell command | Installation |
+| --- | --- |
+| `.\resources\scripts\install-local-user.ps1` | Installs to `%LOCALAPPDATA%\Programs\GlideWM` and adds the CLI to your user PATH. No administrator prompt. |
+| `.\resources\scripts\install-local.ps1` | Builds with UIAccess to manage elevated apps. Requires administrator access, installs under Program Files and trusts a locally generated signing certificate machine-wide. Review the [script](resources/scripts/install-local.ps1) before running it. |
 
 ### The CLI
 
-The CLI is installed to `C:\Program Files\GlideWM\cli\glidewm.exe`. Add that directory to
-your `PATH` to use it from a terminal:
+With GlideWM running, open PowerShell in the portable folder or `target\release`. These examples assume workspace 1 is focused with a vertical strip and workspace 2 is active.
 
-```sh
-glidewm query workspaces
-glidewm command set-layout --layout scrolling --workspace 1
-glidewm command scroll --direction down --amount 10%
+```powershell
+.\glidewm-cli.exe query workspaces
+.\glidewm-cli.exe command set-layout --layout bsp --workspace 2
+.\glidewm-cli.exe command scroll --direction down --amount 10%
+.\glidewm-cli.exe command center-focused
 ```
+
+The install scripts name the CLI `cli\glidewm.exe`. With that directory on your PATH, use `glidewm query workspaces` from a new shell.
 
 ## Migrating from GlazeWM
 
-GlideWM keeps GlazeWM's config format, with a few renames. If you already run GlazeWM, this
-is what changed:
+GlideWM is an independent Windows fork of [GlazeWM](https://github.com/glzr-io/glazewm). Keep a copy of your original config and check these paths and keys when migrating.
 
 | GlazeWM                          | GlideWM                                     |
 | -------------------------------- | ------------------------------------------- |
@@ -161,48 +136,45 @@ is what changed:
 | `workspaces[].scroll`            | `layout.scrolling` (+ `layout_overrides`)    |
 | `workspaces[].bsp`               | `layout.bsp` (+ `layout_overrides`)         |
 
-The old keys are still accepted: they are logged as deprecated and the new keys win, but
-they should be moved over, since they will be removed eventually.
+The legacy layout keys are deprecated. When both forms are present, the newer keys take precedence.
 
 Workspaces default to the `scrolling` layout. To keep GlazeWM's tiling behavior, set
 `layout.default: 'tiling'`.
 
 Unknown keys inside the `layout` block (and the per-workspace `scroll`, `bsp`, and
-`layout_overrides` blocks) are rejected rather than ignored, so a typo fails the config
-load instead of being silently dropped.
+`layout_overrides` blocks) cause a config error.
 
 ## Default keybindings
 
-On the first launch of GlideWM, a default configuration can optionally be generated.
+These shortcuts come from the [sample config](resources/assets/sample-config.yaml). Your existing config takes precedence.
 
-Below is a cheat sheet of all available commands and their default keybindings.
-
-![Infographic](/resources/assets/cheatsheet.png)
-
-> The cheat sheet is inherited from GlazeWM, so it doesn't list the layout and animation
-> commands added here. The full list lives in
-> [`resources/assets/sample-config.yaml`](resources/assets/sample-config.yaml).
+| Shortcut | Action |
+| --- | --- |
+| **Alt + H / J / K / L** or **Alt + arrows** | Focus left, down, up or right |
+| **Alt + Shift + H / J / K / L** or **Alt + Shift + arrows** | Move the focused window |
+| **Alt + V** | Flip the scrolling axis on a strip item or change the split direction in tiling |
+| **Alt + Shift + V** | Cycle workspace layouts |
+| **Alt + R**, then **+** or **−** | Cycle scrolling size presets. Press **Esc** to leave resize mode |
+| **Alt + U / P** · **Alt + I / O** | Decrease or increase width · decrease or increase height |
+| **Alt + Space** | Cycle focus between window types |
+| **Alt + Shift + Space** · **Alt + T** | Toggle floating · toggle tiling |
+| **Alt + F** · **Alt + M** | Toggle fullscreen · toggle minimized |
+| **Alt + 1–9** · **Alt + Shift + 1–9** | Switch workspace · move the window there and follow it |
+| **Alt + A / S** · **Alt + D** | Previous or next active workspace · recent workspace |
+| **Alt + Enter** · **Alt + Shift + Q** | Open Command Prompt · close the focused window |
+| **Alt + Shift + P** | Pause or resume GlideWM |
+| **Alt + Shift + R** · **Alt + Shift + W** | Reload config · redraw windows |
+| **Alt + Shift + E** | Exit GlideWM |
 
 ## Config documentation
 
-The [default config](resources/assets/sample-config.yaml) file is generated at
-`%userprofile%\.glidewm\config.yaml`.
+Edit [the generated YAML](resources/assets/sample-config.yaml) at `%USERPROFILE%\.glidewm\config.yaml`. GlideWM checks an explicit `--config` path first, then `GLIDEWM_CONFIG_PATH`, then the default path. To try a separate file, run
 
-To use a different config file location, you can launch the GlideWM executable with the CLI
-argument `--config="..."`, like so:
-
-```sh
-./glidewm.exe start --config="C:\<PATH_TO_CONFIG>\config.yaml"
+```powershell
+.\glidewm.exe start --config "$HOME\.glidewm\alternate.yaml"
 ```
 
-Or pass a value for the `GLIDEWM_CONFIG_PATH` environment variable:
-
-```sh
-setx GLIDEWM_CONFIG_PATH "C:\<PATH_TO_CONFIG>\config.yaml"
-```
-
-With the benefit of using a custom path being that you can choose a different name for the
-config file, such as `glidewm.yaml`.
+[General](#config-general) · [Keybindings](#config-keybindings) · [Gaps](#config-gaps) · [Layouts](#config-layouts) · [Animations](#config-animations) · [Workspaces](#config-workspaces) · [Window rules](#config-window-rules) · [Window effects](#config-window-effects) · [Window behavior](#config-window-behavior) · [Binding modes](#config-binding-modes)
 
 ### Config: General
 
@@ -223,7 +195,7 @@ general:
 
   # Whether to switch back and forth between the previously focused
   # workspace when focusing the current workspace.
-  toggle_workspace_on_refocus: false
+  toggle_workspace_on_refocus: true
 
   cursor_jump:
     # Whether to automatically move the cursor on the specified trigger.
@@ -349,7 +321,7 @@ gaps:
 
 ### Config: Layouts
 
-Layout options are configured once in the `layout` property in the config file, and shared by all workspaces. The values below are the built-in defaults.
+Layout options are configured once in the `layout` property in the config file, and shared by all workspaces. These examples show how to configure the layouts.
 
 ```yaml
 layout:
@@ -437,12 +409,12 @@ workspaces:
     layout: "scrolling"
     layout_overrides:
       scrolling:
-        window_width: 0.5
+        window_height: 0.5
 ```
 
 ### Config: Animations
 
-Animations are configured in the `general.animations` property. They require
+The sample config disables animations. To enable them, edit `general.animations` as shown here. They require
 `general.hide_method: 'cloak'`, since the real window is cloaked while its thumbnail is
 animated.
 
@@ -532,7 +504,7 @@ workspaces:
     # options are overridden; the rest are inherited from `layout`.
     layout_overrides:
       scrolling:
-        window_width: 0.5
+        window_height: 0.5
 
     # Optionally override `layout.switch_behavior` for this workspace.
     # - 'reflow': Existing windows are rearranged into the new layout.
@@ -566,9 +538,7 @@ window_rules:
 
 ### Config: Window effects
 
-Visual effects can be applied to windows via the `window_effects` option. Currently, colored borders are the only effect available with more to come in the future.
-
-> Note: Window effects are exclusive to Windows 11.
+The `window_effects` section gives focused and unfocused windows separate settings for borders, title bars, corner styles and transparency. Borders and corner styles require Windows 11. Hiding the title bar can cause rendering problems in some apps.
 
 ```yaml
 window_effects:
@@ -577,7 +547,7 @@ window_effects:
     # Highlight the window with a colored border.
     border:
       enabled: true
-      color: "#0000ff"
+      color: "#8dbcff"
 
   # Visual effects to apply to non-focused windows.
   other_windows:
@@ -610,7 +580,7 @@ window_behavior:
     fullscreen:
       # Maximize the window if possible. If the window doesn't have a
       # maximize button, then it'll be made fullscreen normally instead.
-      maximized: false
+      maximized: true
 ```
 
 ### Config: Binding modes
@@ -640,7 +610,7 @@ binding_modes:
         bindings: ["oem_minus"]
       # Press enter/escape to return to default keybindings.
       - commands: ["wm-disable-binding-mode --name resize"]
-        bindings: ["escape", "enter"]
+        bindings: ["escape", "enter", "alt+r"]
 ```
 
 > The `+` key needs shift on most keyboard layouts, so it's spelled out as `shift` plus the
@@ -649,22 +619,21 @@ binding_modes:
 
 ## FAQ
 
-**Q: How do I run GlideWM on startup?**
+### How do I run GlideWM on startup?
 
 Right-click the GlideWM icon in the system tray and select "Run on system startup". The
 local install script also registers it for you.
 
-**Q: How do I switch a workspace between layouts?**
+### How do I switch a workspace between layouts?
 
 `set-layout --layout <tiling|scrolling|bsp>` sets the layout of the focused workspace (or
 of the workspace given by `--workspace`), and `cycle-layout` cycles through the available
-ones. The switch applies for the session; set the workspace's `layout` in the config to
-make it permanent.
+ones. Set the workspace's `layout` in the config to make the change permanent.
 
 By default, existing windows keep their arrangement when the layout changes
 (`switch_behavior: 'keep'`). Set it to `'reflow'` to rearrange them into the new layout.
 
-**Q: How do I scroll a scrolling workspace?**
+### How can I scroll without moving focus?
 
 `scroll --direction <left|right|up|down> --amount <value>` scrolls the strip along its axis
 without moving focus. `center-focused` centers the focused window in the viewport, and
@@ -672,21 +641,13 @@ without moving focus. `center-focused` centers the focused window in the viewpor
 bound to `+` and `-` inside the `resize` binding mode (`alt+r`), so `alt+r` then `+` jumps to
 the next preset and `alt+r` then `-` to the previous one.
 
-**Q: How do I create `<insert layout>`?**
+### Can I rename a workspace during a session?
 
-Layouts are first-class in GlideWM. Pick one of `tiling`, `scrolling`, or `bsp` in the
-`layout` property, or switch a workspace at runtime with `set-layout`. Within the tiling
-layout, `alt+v` still changes the tiling direction, which determines where the next window
-is placed _in relation to the current window_.
+Run `update-workspace-config --workspace 3 --name dev` while workspace 3 is active. Use `focus --workspace dev` to return, even after closing its last window. Commands that target the old name must use the new one until you reload. For a custom label that keeps the original shortcut working, use `--display-name dev` instead.
 
-Community-made scripts like [Dutch-Raptor/GAT-GWM](https://github.com/Dutch-Raptor/GAT-GWM)
-and [burgr033/GlazeWM-autotiling-python](https://github.com/burgr033/GlazeWM-autotiling-python)
-can be used to automatically change the tiling direction. Native support for automatic
-layouts isn't _currently_ supported.
+### How can I float one application's settings window?
 
-**Q: How do I create a rule for `<insert application>`?**
-
-To match a specific application, you need a command to execute and either the window's process name, title, or class name. For example, if you use Flow-Launcher and want to make the settings window float, you can do the following:
+Use `glidewm-cli.exe query windows` to find its process name, title or class. A rule can match several properties together.
 
 ```yaml
 window_rules:
@@ -696,26 +657,14 @@ window_rules:
         window_title: { equals: "Settings" }
 ```
 
-Programs like Winlister or AutoHotkey's Window Spy can be useful for getting info about a window.
+### How do I temporarily stop tiling?
 
-**Q: How can I ignore GlideWM's keybindings when `<insert application>` is focused?**
+Press **Alt+Shift+P** before opening an app that needs control of its own windows. Press it again to resume. The layout reconciles changes made during the pause.
 
-This isn't currently supported, however, the keybinding `alt+shift+p` in the default config is used to disable all other keybindings until `alt+shift+p` is pressed again.
+### Why are animations off?
 
-**Q: Why do my animations not play?**
-
-Animations need `general.hide_method: 'cloak'` and `general.animations.enabled: true`. They
-are also Windows-only. If a window is animated by an external tool (e.g. Windhawk), GlideWM
-leaves it alone.
+Check that `general.hide_method` is `cloak` and `general.animations.enabled` is `true`. Reload with **Alt+Shift+R**. External window animation tools can also affect playback.
 
 ## Credits
 
-GlideWM stands on the shoulders of [GlazeWM](https://github.com/glzr-io/glazewm) by Glzr
-Software, and of the wider tiling window manager community: niri, bspwm, PaperWM, i3, and
-Polybar. Thank you.
-
-[discord-badge]: https://img.shields.io/discord/1041662798196908052.svg?logo=discord&colorB=7289DA
-[discord-link]: https://discord.gg/ud6z3qjRvM
-[downloads-badge]: https://img.shields.io/github/downloads/JASSIM-ALHUMAID/glazewm/total?logo=github&logoColor=white
-[downloads-link]: https://github.com/JASSIM-ALHUMAID/glazewm/releases
-[demo-video]: resources/assets/demo.webp
+GlideWM stands on the shoulders of [GlazeWM](https://github.com/glzr-io/glazewm) by Glzr Software and the wider tiling window manager community, including [niri](https://github.com/YaLTeR/niri), [bspwm](https://github.com/baskerville/bspwm), [PaperWM](https://github.com/paperwm/PaperWM), [i3](https://i3wm.org/), [Polybar](https://github.com/polybar/polybar), and [Hyprland](https://hyprland.org/). Thank you.
