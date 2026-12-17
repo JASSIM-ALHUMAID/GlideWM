@@ -190,31 +190,28 @@ impl WmState {
     self.remove_workspace_config_override(old);
   }
 
-  /// Removes all runtime workspace config overrides.
-  ///
-  /// Used on config reload, which re-syncs workspace configs from the
-  /// user's config file.
+  /// Resolve a session name without mutating the live workspace while
+  /// the reload is still being planned.
+  pub(crate) fn workspace_file_name<'a>(
+    &'a self,
+    name: &'a str,
+  ) -> &'a str {
+    self
+      .workspace_original_names
+      .get(name)
+      .map_or(name, String::as_str)
+  }
+
+  /// Drop session overrides after the reload has applied every name.
+  /// A restored name can itself be another workspace's former alias.
   pub fn clear_workspace_config_overrides(&mut self) {
     self.workspace_config_overrides.clear();
-    let names = std::mem::take(&mut self.workspace_original_names);
-    if names.is_empty() {
-      return;
-    }
-
-    // Match active workspaces to their original slots before the fresh
-    // YAML is applied, including when several workspaces were renamed.
-    for workspace in self.workspaces() {
-      let mut config = workspace.config();
-      if let Some(original) = names.get(&config.name) {
-        config.name.clone_from(original);
-        workspace.set_config(config);
-      }
-    }
     if let Some(recent) = &mut self.recent_workspace_name {
-      if let Some(original) = names.get(recent.as_str()) {
+      if let Some(original) = self.workspace_original_names.get(recent) {
         recent.clone_from(original);
       }
     }
+    self.workspace_original_names.clear();
   }
 
   /// Populates the initial WM state by creating containers for all
@@ -888,6 +885,45 @@ mod tests {
     .unwrap();
 
     monitor
+  }
+
+  #[test]
+  fn reload_restores_session_names_once_and_reserves_each_slot() {
+    use crate::{
+      commands::general::update_workspace_configs,
+      test_utils::mock_user_config,
+    };
+
+    let mut state = WmState::mock();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    state.event_tx = tx;
+    let first = Workspace::mock().name("dev".into()).call();
+    let second = Workspace::mock().name("old".into()).call();
+    let third = Workspace::mock().name("gone".into()).call();
+    mock_monitor(
+      &mut state,
+      vec![first.clone(), second.clone(), third.clone()],
+    );
+    state.record_workspace_rename("2", "dev");
+    state.recent_workspace_name = Some("dev".into());
+    state.has_initialized = true;
+
+    let config = mock_user_config(
+      "workspaces: [{name: '1'}, {name: '2'}, {name: '3'}]",
+    );
+    update_workspace_configs(&mut state, &config).unwrap();
+    assert_eq!(first.config().name, "2");
+    assert_eq!(second.config().name, "1");
+    assert_eq!(third.config().name, "3");
+    assert_eq!(state.recent_workspace_name.as_deref(), Some("2"));
+    for _ in 0..3 {
+      assert!(matches!(
+        rx.try_recv(),
+        Ok(WmEvent::WorkspaceUpdated { .. })
+      ));
+    }
+    update_workspace_configs(&mut state, &config).unwrap();
+    assert!(rx.try_recv().is_err());
   }
 
   #[test]

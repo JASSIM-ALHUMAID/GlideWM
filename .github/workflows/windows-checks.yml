@@ -5,6 +5,22 @@ on:
 permissions:
   contents: read
 jobs:
+  format:
+    name: Format Rust on the integration branch
+    if: github.ref == 'refs/heads/codex/phase-integration-checks'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup component add rustfmt
+      - run: |
+          cargo fmt --all
+          git add -u -- 'packages/**/*.rs'
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'style: apply pinned rustfmt to the phase integration'
+            git push origin HEAD:refs/heads/codex/phase-integration-checks
+          fi
   check:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -16,7 +32,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: rustup toolchain install --profile minimal --component clippy --component rustfmt
+      - run: rustup toolchain install --profile minimal
+      - run: rustup component add clippy rustfmt
       - name: Check formatting
         id: fmt
         run: |
@@ -29,19 +46,20 @@ jobs:
         if: ${{ !cancelled() }}
         id: lint
         run: |
-          cargo clippy --workspace --all-targets --all-features --locked --message-format short -- -D warnings 2>&1 | Tee-Object -Variable lines
+          cargo clippy --workspace --all-targets --all-features --locked --message-format=short -- -D warnings 2>&1 | Tee-Object -Variable lines
           $code = $LASTEXITCODE
-          $errors = ($lines | Select-String 'error' | ForEach-Object { $_.Line -replace '^.*[\\/]([^\\/]+\.rs:)', '$1' }) -join ' '
-          "summary=$($errors.Substring(0,[Math]::Min(220,$errors.Length)))" >> $env:GITHUB_OUTPUT
+          $errors = ($lines | Select-String 'error|^help:' | ForEach-Object { $_.Line -replace '^.*[\\/]([^\\/]+\.rs:)', '$1' }) -join ' '
+          "summary=$($errors.Substring(0,[Math]::Min(1200,$errors.Length)))" >> $env:GITHUB_OUTPUT
           exit $code
       - name: Run Windows tests
+        timeout-minutes: 7
         if: ${{ !cancelled() }}
         id: tests
         run: |
-          cargo test --locked -p wm -p wm-cli -p wm-ipc-client -p wm-common -p wm-watcher --message-format short 2>&1 | Tee-Object -Variable lines
+          cargo test --locked -p wm -p wm-cli -p wm-ipc-client -p wm-common -p wm-watcher --message-format=short 2>&1 | Tee-Object -Variable lines
           $code = $LASTEXITCODE
           $errors = ($lines | Select-String 'error\[|FAILED|panicked at|^assertion|^ *left:|^ *right:' | ForEach-Object { $_.Line }) -join ' '
-          "summary=$($errors.Substring(0,[Math]::Min(220,$errors.Length)))" >> $env:GITHUB_OUTPUT
+          "summary=$($errors.Substring(0,[Math]::Min(600,$errors.Length)))" >> $env:GITHUB_OUTPUT
           exit $code
       - name: Test recovery
         if: ${{ !cancelled() }}

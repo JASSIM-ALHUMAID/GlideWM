@@ -30,16 +30,18 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Resolve version
         id: version
         shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $version = $env:GITHUB_REF_NAME -replace '^v', ''
           } else {
-            $version = '${{ inputs.version }}'
+            $version = $env:INPUT_VERSION
           }
 
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
@@ -77,10 +79,8 @@ jobs:
           GlideWM ${{ steps.version.outputs.version }}
 
           Double-click glidewm.exe to start. Keep glidewm-watcher.exe next
-          to it; it restores hidden windows if GlideWM crashes.
-
-          glidewm-cli.exe is the command line client (e.g.
-          `glidewm-cli query focused`, `glidewm-cli sub --events all`).
+          to it for crash recovery. Open PowerShell in this folder and
+          run .\glidewm-cli.exe query workspaces to inspect the layout.
 
           A default config is created on first run at
           %USERPROFILE%\.glidewm\config.yaml.
@@ -91,7 +91,7 @@ jobs:
 
           "zip=$zip" >> $env:GITHUB_OUTPUT
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: GlideWM-${{ steps.version.outputs.version }}-x64
           path: ${{ steps.package.outputs.zip }}

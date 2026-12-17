@@ -178,6 +178,17 @@ fn decode_message(text: &str) -> anyhow::Result<ServerMessage> {
     );
   }
 
+  // Rejections before parsing (for example a size limit) cannot be
+  // matched by request. Waiting for a second response would hang.
+  if let ServerMessage::ClientResponse(response) = &message {
+    if response.request.is_none() && !response.success {
+      anyhow::bail!(
+        "IPC request rejected: {}",
+        response.error.as_deref().unwrap_or("unknown error")
+      );
+    }
+  }
+
   Ok(message)
 }
 
@@ -201,6 +212,21 @@ mod tests {
     let err = decode_message(text).unwrap_err().to_string();
 
     assert!(err.contains("clientMessage"), "{err}");
+  }
+
+  #[test]
+  fn reports_rejections_without_a_request() {
+    let text = r#"{
+      "messageType": "client_response",
+      "protocolVersion": 2,
+      "request": null,
+      "clientMessage": "",
+      "data": null,
+      "error": "Request too large",
+      "success": false
+    }"#;
+    let err = decode_message(text).unwrap_err().to_string();
+    assert!(err.contains("Request too large"), "{err}");
   }
 
   #[test]

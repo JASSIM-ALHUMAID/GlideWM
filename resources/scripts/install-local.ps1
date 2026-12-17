@@ -18,8 +18,8 @@
 #      on login.
 #
 # Usage:
-#   git clone https://github.com/JASSIM-ALHUMAID/glazewm.git
-#   cd glazewm
+#   git clone https://github.com/JASSIM-ALHUMAID/GlideWM.git
+#   cd GlideWM
 #   ./resources/scripts/install-local.ps1
 #
 # To uninstall, delete the install directory, the `GlideWM` value under

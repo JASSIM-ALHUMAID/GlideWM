@@ -139,6 +139,7 @@ mod tests {
     use crate::{
       commands::{
         container::attach_container,
+        general::update_workspace_configs,
         workspace::{activate_workspace, deactivate_workspace},
       },
       test_utils::mock_user_config,
@@ -188,9 +189,13 @@ mod tests {
     deactivate_workspace(workspace, &state).unwrap();
     activate_workspace(Some("dev"), Some(monitor), &mut state, &config)
       .unwrap();
-    assert!(state.workspace_by_name("dev").is_some());
-
-    state.clear_workspace_config_overrides();
+    let active = state.workspace_by_name("dev").unwrap();
+    let fresh = mock_user_config(
+      "workspaces: [{name: '1'}, {name: '2'}, {name: '3'}]",
+    );
+    update_workspace_configs(&mut state, &fresh).unwrap();
+    assert_eq!(active.config().name, "2");
+    assert!(state.workspace_config_override("dev").is_none());
     assert!(state.workspace_by_name("2").is_some());
     assert!(state.workspace_by_name("dev").is_none());
     assert_eq!(state.recent_workspace_name.as_deref(), Some("2"));

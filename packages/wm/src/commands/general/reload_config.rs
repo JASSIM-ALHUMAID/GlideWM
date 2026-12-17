@@ -97,10 +97,6 @@ fn apply_reloaded_config(
   // that fails leaves the previous ones unchanged.
   update_workspace_configs(state, config)?;
 
-  // Runtime workspace config overrides are re-synced from the config
-  // file on reload. Only cleared once every workspace applied.
-  state.clear_workspace_config_overrides();
-
   update_container_gaps(state, config);
 
   // Clear active binding modes.
@@ -209,7 +205,7 @@ impl WorkspaceStateSnapshot {
 /// The updates are one transaction: every workspace is planned and
 /// validated first, and if applying one fails, the already updated
 /// workspaces are restored.
-fn update_workspace_configs(
+pub(crate) fn update_workspace_configs(
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
@@ -230,38 +226,59 @@ fn plan_workspace_config_updates(
   let workspaces = state.workspaces();
   let mut updates = Vec::new();
 
+  // Reserve all original slots first. Several removed workspaces must
+  // never claim the same fallback or another workspace's original slot.
+  let reserved: HashSet<_> = workspaces
+    .iter()
+    .map(|ws| state.workspace_file_name(&ws.config().name).to_owned())
+    .collect();
+  let mut free: Vec<_> = config
+    .value
+    .workspaces
+    .iter()
+    .filter(|slot| !reserved.contains(&slot.name))
+    .collect();
+
   for workspace in &workspaces {
     let monitor = workspace.monitor().context("No monitor.")?;
-
-    let workspace_config = config
+    let current = workspace.config();
+    let original = state.workspace_file_name(&current.name);
+    let target = config
       .value
       .workspaces
       .iter()
-      .find(|config| config.name == workspace.config().name)
+      .find(|slot| slot.name == original)
       .or_else(|| {
-        // When the workspace config is not found, the current name of the
-        // workspace has been removed. So, we reassign the first suitable
-        // workspace config to the workspace.
-        config
-          .workspace_config_for_monitor(&monitor, &workspaces)
-          .or_else(|| config.next_inactive_workspace_config(&workspaces))
+        let index = free
+          .iter()
+          .position(|slot| {
+            slot
+              .bind_to_monitor
+              .is_some_and(|id| id as usize == monitor.index())
+          })
+          .or_else(|| {
+            free.iter().position(|s| s.bind_to_monitor.is_none())
+          })
+          .unwrap_or(0);
+        (!free.is_empty()).then(|| free.remove(index))
       });
 
-    let Some(workspace_config) = workspace_config else {
-      warn!(
-        "Unable to update workspace config. No available workspace configs."
-      );
-      continue;
-    };
-
-    if *workspace_config == workspace.config() {
+    // Keep an unmatched workspace alive if the file has fewer slots,
+    // but restore its original name just like any other session rename.
+    let workspace_config = target.cloned().unwrap_or_else(|| {
+      WorkspaceConfig {
+        name: original.to_owned(),
+        ..current.clone()
+      }
+    });
+    if workspace_config == current {
       continue;
     }
 
     // A layout switch rearranges the workspace's children, which needs
     // the workspace's bounds. Resolving them here turns that failure into
     // a planning error, before any workspace is changed.
-    if workspace_config.layout != workspace.config().layout
+    if workspace_config.layout != current.layout
       && workspace.tiling_children().next().is_some()
     {
       workspace.to_rect().with_context(|| {
@@ -275,7 +292,7 @@ fn plan_workspace_config_updates(
     updates.push(WorkspaceConfigUpdate {
       workspace: workspace.clone(),
       monitor,
-      config: workspace_config.clone(),
+      config: workspace_config,
     });
   }
 
@@ -297,7 +314,6 @@ fn apply_workspace_config_updates(
 
   for update in updates {
     let previous = WorkspaceStateSnapshot::of(&update.workspace);
-    let previous_axis = update.workspace.tiling_direction();
 
     if let Err(err) = layouts::apply_workspace_config(
       &update.workspace,
@@ -316,20 +332,21 @@ fn apply_workspace_config_updates(
       )));
     }
 
+    applied.push(previous);
+  }
+
+  state.clear_workspace_config_overrides();
+  let mut sorted_monitors = HashSet::new();
+
+  for (update, previous) in updates.iter().zip(applied) {
     if layouts::supports_scrolling(&update.workspace)
-      && previous_axis != update.workspace.tiling_direction()
+      && previous.tiling_direction != update.workspace.tiling_direction()
     {
       state
         .pending_sync
         .queue_workspace_to_rescroll(update.workspace.clone());
     }
 
-    applied.push(previous);
-  }
-
-  let mut sorted_monitors = HashSet::new();
-
-  for update in updates {
     if sorted_monitors.insert(update.monitor.id()) {
       if let Err(err) = sort_workspaces(&update.monitor, config) {
         warn!("Failed to sort workspaces: {}", err);
