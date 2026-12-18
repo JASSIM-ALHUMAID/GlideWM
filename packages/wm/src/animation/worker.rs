@@ -440,6 +440,7 @@ impl<B: ThumbnailBackend> Worker<B> {
         if let Some(group) = self.group_of(request.window_id) {
           self.remove(request.window_id);
           self.diagnostics.ended(group, now, EndReason::Replaced);
+          self.prune_groups();
         }
 
         self.diagnostics.begin(
@@ -512,6 +513,7 @@ impl<B: ThumbnailBackend> Worker<B> {
         if let Some(group) = self.group_of(window_id) {
           self.remove(window_id);
           self.diagnostics.ended(group, now, EndReason::Cancelled);
+          self.prune_groups();
         }
       }
       WorkerCommand::DisplaysChanged => {
@@ -762,10 +764,7 @@ impl<B: ThumbnailBackend> Worker<B> {
 
       let group = animation.group;
 
-      if groups_to_start
-        .iter()
-        .any(|(started, _)| *started == group)
-      {
+      if groups_to_start.iter().any(|(started, _)| *started == group) {
         continue;
       }
 
@@ -803,7 +802,12 @@ impl<B: ThumbnailBackend> Worker<B> {
   /// independently of the group. A window that's ready after the timeline
   /// ended keeps its own timing, since it can't join a timeline that's
   /// over.
-  fn start_group(&mut self, group: u64, now: Instant, is_budget_exceeded: bool) {
+  fn start_group(
+    &mut self,
+    group: u64,
+    now: Instant,
+    is_budget_exceeded: bool,
+  ) {
     if is_budget_exceeded {
       self.diagnostics.timeout(group, "sync_budget");
     }
@@ -878,13 +882,13 @@ impl<B: ThumbnailBackend> Worker<B> {
 
   /// Drops the bookkeeping of groups that have no animations left.
   fn prune_groups(&mut self) {
-    self
-      .started_groups
-      .retain(|group, _| self.animations.iter().any(|a| a.group == *group));
+    self.started_groups.retain(|group, _| {
+      self.animations.iter().any(|a| a.group == *group)
+    });
 
-    self
-      .sync_wait_since
-      .retain(|group, _| self.animations.iter().any(|a| a.group == *group));
+    self.sync_wait_since.retain(|group, _| {
+      self.animations.iter().any(|a| a.group == *group)
+    });
   }
 
   /// Blocks until the next composition frame.
@@ -906,8 +910,7 @@ impl<B: ThumbnailBackend> Worker<B> {
         .refresh_samples
         .push_back(now.saturating_duration_since(last));
 
-      self.refresh_estimate =
-        self.refresh_samples.iter().min().copied();
+      self.refresh_estimate = self.refresh_samples.iter().min().copied();
     }
 
     self.last_frame_end = Some(now);
@@ -1193,7 +1196,8 @@ impl<B: ThumbnailBackend> Worker<B> {
         let elapsed = now.saturating_duration_since(*since);
 
         let is_timed_out = elapsed >= SETTLE_TIMEOUT;
-        let timed_out = !is_at_target && *stable_frames < SETTLE_STABLE_FRAMES;
+        let timed_out =
+          !is_at_target && *stable_frames < SETTLE_STABLE_FRAMES;
 
         if timed_out {
           if !is_timed_out {
@@ -1441,7 +1445,11 @@ fn is_near(rect: &Rect, expected: &Rect) -> bool {
 /// Timing for a tween of a group that ends at `ends_at` and starts at
 /// `now`: the group's remaining time if it's shorter than the requested
 /// duration.
-fn joined_timing(ends_at: Instant, timing: Timing, now: Instant) -> Timing {
+fn joined_timing(
+  ends_at: Instant,
+  timing: Timing,
+  now: Instant,
+) -> Timing {
   let remaining = ends_at.saturating_duration_since(now);
 
   if remaining == Duration::ZERO || remaining >= timing.duration {
@@ -1754,6 +1762,13 @@ mod tests {
     cloaked: HashMap<WindowId, bool>,
     released: u32,
 
+    /// Number of times a thumbnail registration created the backend's
+    /// resources, which the real backend reports for diagnostics.
+    resource_creations: u64,
+
+    /// Number of failed compositor waits reported for diagnostics.
+    flush_failures: u64,
+
     /// Z-order of the windows, from the topmost to the bottommost.
     z_order: Vec<WindowId>,
 
@@ -1776,6 +1791,12 @@ mod tests {
     type Id = u32;
 
     fn register(&mut self, handle: WindowId) -> anyhow::Result<u32> {
+      // Like the real backend, the first registration of a burst creates
+      // the resources and later ones reuse them.
+      if self.registered.is_empty() {
+        self.resource_creations += 1;
+      }
+
       self.next_id += 1;
       self.registered.insert(self.next_id, handle);
       Ok(self.next_id)
@@ -1815,6 +1836,14 @@ mod tests {
     }
 
     fn sync_displays(&mut self) {}
+
+    fn diagnostics(&self) -> BackendDiagnostics {
+      BackendDiagnostics {
+        resource_creations: self.resource_creations,
+        flush_failures: self.flush_failures,
+        ..Default::default()
+      }
+    }
   }
 
   const HANDLE: WindowId = WindowId(42);
@@ -2610,9 +2639,7 @@ mod tests {
 
   /// Starts two animations in one group: one that's ready right away, and
   /// one that never settles.
-  fn begin_ready_and_delayed(
-    harness: &mut Harness,
-  ) -> (Uuid, Uuid) {
+  fn begin_ready_and_delayed(harness: &mut Harness) -> (Uuid, Uuid) {
     let ready_id = Uuid::new_v4();
     let delayed_id = Uuid::new_v4();
     let delayed_handle = WindowId(7);
@@ -2741,6 +2768,272 @@ mod tests {
   }
 
   #[test]
+  fn starts_all_windows_of_a_group_in_one_tick() {
+    let mut harness = Harness::new();
+    let ids = (0..4).map(|_| Uuid::new_v4()).collect::<Vec<_>>();
+
+    for id in &ids {
+      harness.send(begin(
+        *id,
+        StartFrame::Hidden {
+          from: Frame::opaque(rect(2000)),
+          settle: rect(0),
+        },
+        target(500, true),
+      ));
+    }
+
+    harness.frame(16);
+
+    assert!(ids.iter().all(|id| is_running(&harness, *id)));
+    assert_eq!(harness.worker.started_groups.len(), 1);
+  }
+
+  #[test]
+  fn multiple_delayed_windows_join_the_timeline() {
+    let mut harness = Harness::new();
+    harness.worker.sync_budget_refreshes = 2;
+
+    let ready_id = Uuid::new_v4();
+    let delayed = [WindowId(7), WindowId(8)];
+
+    for handle in delayed {
+      harness.worker.backend.frames.insert(handle, rect(300));
+    }
+
+    harness.send(begin(
+      ready_id,
+      StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(0),
+      },
+      long_target(500, true),
+    ));
+
+    let delayed_ids = [Uuid::new_v4(), Uuid::new_v4()];
+
+    for (index, (id, handle)) in
+      delayed_ids.iter().zip(delayed).enumerate()
+    {
+      harness.send(WorkerCommand::Begin(BeginRequest {
+        window_id: *id,
+        sequence: index as u64,
+        handle,
+        group: 1,
+        requested_at: Instant::now(),
+        start: StartFrame::Hidden {
+          from: Frame::opaque(rect(3000)),
+          settle: rect(9999),
+        },
+        target: long_target(600, true),
+      }));
+    }
+
+    harness.frame(16);
+    harness.frame(16);
+    harness.frame(16);
+    assert!(is_running(&harness, ready_id));
+
+    let ends_at = harness.worker.started_groups[&1].ends_at;
+
+    harness.frame(250);
+
+    for id in delayed_ids {
+      assert!(is_running(&harness, id));
+    }
+
+    assert_eq!(harness.worker.started_groups[&1].ends_at, ends_at);
+  }
+
+  #[test]
+  fn permanently_unresponsive_window_settles_at_its_timeout() {
+    let id = Uuid::new_v4();
+    let mut harness = Harness::new();
+    harness.worker.sync_budget_refreshes = 0;
+
+    harness.send(begin(
+      id,
+      StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(9999),
+      },
+      target(500, true),
+    ));
+
+    for _ in 0..10 {
+      harness.frame(16);
+    }
+
+    assert!(!is_running(&harness, id));
+
+    // The settle timeout is the safety fallback.
+    harness.frame(100);
+    assert!(is_running(&harness, id));
+  }
+
+  #[test]
+  fn replacing_a_running_animation_prunes_the_old_group() {
+    let id = Uuid::new_v4();
+    let mut harness = Harness::new();
+
+    harness.send(begin(
+      id,
+      StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(0),
+      },
+      long_target(500, true),
+    ));
+    harness.frame(16);
+    assert!(harness.worker.started_groups.contains_key(&1));
+
+    // A new switch replaces the animation of the window before the old
+    // group ended.
+    harness.send(WorkerCommand::Begin(BeginRequest {
+      window_id: id,
+      sequence: 1,
+      handle: HANDLE,
+      group: 2,
+      requested_at: Instant::now(),
+      start: StartFrame::Hidden {
+        from: Frame::opaque(rect(3000)),
+        settle: rect(0),
+      },
+      target: long_target(600, true),
+    }));
+
+    assert!(!harness.worker.started_groups.contains_key(&1));
+
+    harness.frame(16);
+    assert!(harness.worker.started_groups.contains_key(&2));
+  }
+
+  #[test]
+  fn retargeting_midway_keeps_the_group_timeline() {
+    let id = Uuid::new_v4();
+    let mut harness = Harness::new();
+
+    harness.send(begin(
+      id,
+      StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(0),
+      },
+      long_target(500, true),
+    ));
+    harness.frame(16);
+
+    let ends_at = harness.worker.started_groups[&1].ends_at;
+
+    harness.send(WorkerCommand::Retarget {
+      window_id: id,
+      sequence: 1,
+      target: long_target(-500, false),
+      window_rect: rect(0),
+    });
+    harness.frame(16);
+
+    assert_eq!(harness.worker.started_groups[&1].ends_at, ends_at);
+    assert!(is_running(&harness, id));
+  }
+
+  #[test]
+  fn summarizes_groups_interrupted_by_shutdown() {
+    let (tx, rx) = mpsc::sync_channel(8);
+    let mut harness = Harness::new();
+    harness.worker.diagnostics = Diagnostics::collecting(tx);
+
+    harness.send(begin(
+      Uuid::new_v4(),
+      StartFrame::Cover,
+      target(500, true),
+    ));
+    harness.send(begin(
+      Uuid::new_v4(),
+      StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(0),
+      },
+      target(600, true),
+    ));
+    harness.frame(0);
+
+    harness.worker.abort_all(&mut |_| {});
+
+    let summary = rx.try_recv().expect("summary of the aborted group");
+    let text = summary.format();
+
+    assert!(text.contains("windows=2"));
+    assert!(text.contains("aborted=2"));
+    assert!(text.contains("worker_failed=2"));
+  }
+
+  #[test]
+  fn counts_failed_compositor_waits_in_the_summary() {
+    let (tx, rx) = mpsc::sync_channel(8);
+    let mut harness = Harness::new();
+    harness.worker.diagnostics = Diagnostics::collecting(tx);
+    harness.worker.backend.flush_failures = 2;
+
+    let id = Uuid::new_v4();
+    harness.send(begin(id, StartFrame::Cover, target(500, true)));
+    harness.frame(0);
+    harness.frame(16);
+    harness.send(WorkerCommand::Release {
+      window_id: id,
+      sequence: 1,
+    });
+    harness.frame(0);
+    harness.frame(50);
+    harness.frame(50);
+    harness.send(WorkerCommand::Revealed {
+      window_id: id,
+      sequence: 1,
+    });
+    harness.frame(16);
+    harness.frame(16);
+    harness.frame(16);
+
+    let summary = rx.try_recv().expect("summary of the finished group");
+
+    assert!(summary.format().contains("flush_failures=2"));
+  }
+
+  #[test]
+  fn reports_overlay_reuse() {
+    let mut harness = Harness::new();
+
+    // A thumbnail from a previous burst keeps the overlay alive.
+    let _stale = harness.worker.backend.register(WindowId(999)).unwrap();
+
+    let (tx, rx) = mpsc::sync_channel(8);
+    harness.worker.diagnostics = Diagnostics::collecting(tx);
+
+    let id = Uuid::new_v4();
+    harness.send(begin(id, StartFrame::Cover, target(500, true)));
+    harness.frame(0);
+    harness.frame(16);
+    harness.send(WorkerCommand::Release {
+      window_id: id,
+      sequence: 1,
+    });
+    harness.frame(0);
+    harness.frame(50);
+    harness.frame(50);
+    harness.send(WorkerCommand::Revealed {
+      window_id: id,
+      sequence: 1,
+    });
+    harness.frame(16);
+    harness.frame(16);
+    harness.frame(16);
+
+    let summary = rx.try_recv().expect("summary of the finished group");
+
+    assert!(summary.format().contains("overlay=reused"));
+  }
+
+  #[test]
   fn drops_the_group_timeline_when_its_animations_end() {
     let id = Uuid::new_v4();
     let mut harness = Harness::new();
@@ -2824,7 +3117,7 @@ mod tests {
     let summary = rx.try_recv().expect("summary of the finished group");
     let text = summary.format();
 
-    assert!(text.contains("group=1 windows=1 overlay=reused"));
+    assert!(text.contains("group=1 windows=1 overlay=created"));
     assert!(text.contains("cover_ack="));
     assert!(text.contains("release_latency="));
     assert!(!text.contains("tween_start=-"));

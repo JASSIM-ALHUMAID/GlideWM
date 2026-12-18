@@ -173,7 +173,12 @@ impl GroupRecord {
   }
 
   /// Records a frame of the worker, if there's room for its samples.
-  fn record_frame(&mut self, interval: Duration, flush: Duration, tick: Duration) {
+  fn record_frame(
+    &mut self,
+    interval: Duration,
+    flush: Duration,
+    tick: Duration,
+  ) {
     self.ticks += 1;
 
     if self.intervals.len() >= MAX_FRAME_SAMPLES {
@@ -203,7 +208,8 @@ fn percentiles(samples: &[f64]) -> (f64, f64, f64, f64, f64) {
   }
 
   let mut sorted = samples.to_vec();
-  sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+  sorted
+    .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
   let at = |percent: usize| sorted[(sorted.len() - 1) * percent / 100];
 
@@ -230,7 +236,9 @@ impl GroupSummary {
 
     let start = record.command_at.or(record.received_at);
     let total = match (start, record.removed_at) {
-      (Some(start), Some(removed)) => millis(removed.saturating_duration_since(start)),
+      (Some(start), Some(removed)) => {
+        millis(removed.saturating_duration_since(start))
+      }
       _ => f64::NAN,
     };
 
@@ -241,7 +249,9 @@ impl GroupSummary {
       _ => "-".to_string(),
     };
 
-    let delta = |later: Option<Instant>, earlier: Option<Instant>| match (later, earlier) {
+    let delta = |later: Option<Instant>, earlier: Option<Instant>| match (
+      later, earlier,
+    ) {
       (Some(later), Some(earlier)) => {
         format!("{:.1}", millis(later.saturating_duration_since(earlier)))
       }
@@ -265,7 +275,8 @@ impl GroupSummary {
         .join(",")
     };
 
-    let (i_min, i_p50, i_p95, i_p99, i_max) = percentiles(&record.intervals);
+    let (i_min, i_p50, i_p95, i_p99, i_max) =
+      percentiles(&record.intervals);
     let (_, f_p50, f_p95, _, f_max) = percentiles(&record.flush_waits);
     let (_, t_p50, t_p95, _, t_max) = percentiles(&record.tick_times);
 
@@ -468,9 +479,10 @@ impl Diagnostics {
       return Self::disabled();
     }
 
-    let path = std::env::var_os(FILE_VAR)
-      .map(PathBuf::from)
-      .or_else(|| Some(home::home_dir()?.join(".glidewm").join("animation.log")));
+    let path =
+      std::env::var_os(FILE_VAR).map(PathBuf::from).or_else(|| {
+        Some(home::home_dir()?.join(".glidewm").join("animation.log"))
+      });
 
     let Some(path) = path else {
       tracing::warn!(
@@ -609,7 +621,12 @@ impl Diagnostics {
   }
 
   /// Records how long a hidden window took to settle.
-  pub fn settled(&mut self, group: u64, elapsed: Duration, timed_out: bool) {
+  pub fn settled(
+    &mut self,
+    group: u64,
+    elapsed: Duration,
+    timed_out: bool,
+  ) {
     let Some(record) = self.groups.get_mut(&group) else {
       return;
     };
@@ -619,7 +636,9 @@ impl Diagnostics {
     }
 
     if record.settle_samples.len() < MAX_SETTLE_SAMPLES {
-      record.settle_samples.push(SettleSample { elapsed, timed_out });
+      record
+        .settle_samples
+        .push(SettleSample { elapsed, timed_out });
     }
   }
 
@@ -719,8 +738,9 @@ impl Diagnostics {
       self.refresh = Some(refresh);
     }
 
-    let new_failures =
-      backend.flush_failures.saturating_sub(self.last_flush_failures);
+    let new_failures = backend
+      .flush_failures
+      .saturating_sub(self.last_flush_failures);
     self.last_flush_failures = backend.flush_failures;
 
     let interval = self
@@ -729,16 +749,15 @@ impl Diagnostics {
 
     self.last_frame_end = Some(now);
 
-    let Some(interval) = interval else {
-      return;
-    };
-
     let tick = self.last_tick;
 
     for group in &self.active {
       if let Some(record) = self.groups.get_mut(group) {
-        record.record_frame(interval, flush, tick);
         record.flush_failures += new_failures;
+
+        if let Some(interval) = interval {
+          record.record_frame(interval, flush, tick);
+        }
       }
     }
   }
@@ -804,11 +823,7 @@ mod tests {
 
     diagnostics.begin(1, Some(now), now);
     diagnostics.thumbnail_registered(1, ms(2), true);
-    diagnostics.frame(
-      now,
-      ms(16),
-      &BackendDiagnostics::default(),
-    );
+    diagnostics.frame(now, ms(16), &BackendDiagnostics::default());
     diagnostics.ended(1, now, EndReason::Finished);
 
     assert!(!diagnostics.is_enabled());
@@ -910,16 +925,8 @@ mod tests {
     diagnostics.begin(42, None, t0);
     diagnostics.tween_started(42, t0 + ms(16));
     diagnostics.tick_finished(ms(1));
-    diagnostics.frame(
-      t0 + ms(33),
-      ms(16),
-      &BackendDiagnostics::default(),
-    );
-    diagnostics.frame(
-      t0 + ms(50),
-      ms(16),
-      &BackendDiagnostics::default(),
-    );
+    diagnostics.frame(t0 + ms(33), ms(16), &BackendDiagnostics::default());
+    diagnostics.frame(t0 + ms(50), ms(16), &BackendDiagnostics::default());
     diagnostics.ended(42, t0 + ms(500), EndReason::Finished);
 
     // The writer thread drains the queue after the sink is dropped.
@@ -943,6 +950,3 @@ mod tests {
     assert!(text.contains("run ticks="));
   }
 }
-
-
-

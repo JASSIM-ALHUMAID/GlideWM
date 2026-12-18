@@ -19,8 +19,10 @@ use windows::{
       DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
       DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
     },
-    System::LibraryLoader::GetModuleHandleW,
-    System::Performance::QueryPerformanceFrequency,
+    System::{
+      LibraryLoader::GetModuleHandleW,
+      Performance::QueryPerformanceFrequency,
+    },
     UI::WindowsAndMessaging::{
       CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
       GetSystemMetrics, GetTopWindow, GetWindow, GetWindowRect,
@@ -217,13 +219,15 @@ impl ThumbnailOverlay {
   /// [`ThumbnailOverlay::refresh_period`](crate::ThumbnailOverlay::refresh_period).
   pub(crate) fn refresh_period(&self) -> Option<std::time::Duration> {
     let mut info = DWM_TIMING_INFO {
-      cbSize: u32::try_from(std::mem::size_of::<DWM_TIMING_INFO>()).ok()?,
+      cbSize: u32::try_from(std::mem::size_of::<DWM_TIMING_INFO>())
+        .ok()?,
       ..Default::default()
     };
 
     // SAFETY: `info` is a valid, fully initialized struct that outlives
     // the call, and `self.handle` is a valid window owned by this thread.
-    unsafe { DwmGetCompositionTimingInfo(self.handle, &raw mut info) }.ok()?;
+    unsafe { DwmGetCompositionTimingInfo(self.handle, &raw mut info) }
+      .ok()?;
 
     if info.qpcRefreshPeriod == 0 {
       return None;

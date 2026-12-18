@@ -2275,6 +2275,52 @@ mod tests {
   }
 
   #[test]
+  fn detects_independent_switches_on_each_monitor() {
+    let config = switch_config(&["1", "2", "3", "4"]);
+
+    let first_workspaces = workspaces(&["1", "2"]);
+    let second_workspaces = workspaces(&["3", "4"]);
+
+    // Monitors with different DPIs switch independently.
+    let first_monitor = Monitor::mock()
+      .dpi(96)
+      .workspaces(first_workspaces.clone())
+      .call();
+    let second_monitor = Monitor::mock()
+      .dpi(144)
+      .workspaces(second_workspaces.clone())
+      .call();
+
+    let (mut animations, _) = animations();
+
+    set_focused_descendant(&first_workspaces[1].clone().into(), None);
+    set_focused_descendant(&second_workspaces[0].clone().into(), None);
+
+    let monitors = [first_monitor.clone(), second_monitor.clone()];
+
+    assert!(animations.detect_switches(&monitors, &config).is_empty());
+
+    // The first monitor switches backward and the second one forward in
+    // the same pass.
+    set_focused_descendant(&first_workspaces[0].clone().into(), None);
+    set_focused_descendant(&second_workspaces[1].clone().into(), None);
+    sort_workspaces(&first_monitor, &config).unwrap();
+    sort_workspaces(&second_monitor, &config).unwrap();
+
+    let switches = animations.detect_switches(&monitors, &config);
+
+    assert_eq!(switches.len(), 2);
+    assert_eq!(
+      switches[&first_monitor.id()].direction,
+      SwitchDirection::Backward
+    );
+    assert_eq!(
+      switches[&second_monitor.id()].direction,
+      SwitchDirection::Forward
+    );
+  }
+
+  #[test]
   fn forgets_snapshots_of_detached_monitors() {
     let config = switch_config(&["1", "2"]);
     let workspaces = workspaces(&["1", "2"]);
