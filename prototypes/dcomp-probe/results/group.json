@@ -1,0 +1,158 @@
+{
+  "environment": {
+    "area": {
+      "bottom": 500,
+      "left": 80,
+      "right": 720,
+      "top": 80
+    },
+    "dpi_y": 96,
+    "dwm_composition_enabled": true,
+    "group_area": {
+      "bottom": 600,
+      "left": 40,
+      "right": 1000,
+      "top": 40
+    },
+    "primary_screen": {
+      "height": 1200,
+      "width": 1920
+    },
+    "virtual_screen": {
+      "height": 1200,
+      "rect": {
+        "bottom": 1200,
+        "left": 0,
+        "right": 1920,
+        "top": 0
+      },
+      "width": 1920
+    }
+  },
+  "group": {
+    "curve": [
+      0.22,
+      1.0,
+      0.36,
+      1.0
+    ],
+    "dcomp_parent_visual": {
+      "commits_per_tick": 1,
+      "cpu_ms_per_switch": {
+        "count": 30,
+        "max": 31.25,
+        "mean": 5.729,
+        "median": 0.0,
+        "over_25ms": 3,
+        "over_33_3ms": 0,
+        "p95": 31.25
+      },
+      "flush_ms": {
+        "count": 877,
+        "max": 38.588,
+        "mean": 16.667,
+        "median": 16.63,
+        "over_25ms": 6,
+        "over_33_3ms": 1,
+        "p95": 19.022
+      },
+      "interval_ms": {
+        "count": 877,
+        "max": 47.607,
+        "mean": 16.801,
+        "median": 16.712,
+        "over_25ms": 8,
+        "over_33_3ms": 2,
+        "p95": 19.135
+      },
+      "parent_visuals": 2,
+      "property_calls_per_tick": 4,
+      "submit_ms": {
+        "count": 877,
+        "max": 0.428,
+        "mean": 0.087,
+        "median": 0.079,
+        "over_25ms": 0,
+        "over_33_3ms": 0,
+        "p95": 0.142
+      },
+      "switches": 30,
+      "ticks_per_switch": {
+        "count": 30,
+        "max": 30.0,
+        "mean": 29.233,
+        "median": 29.0,
+        "over_25ms": 30,
+        "over_33_3ms": 0,
+        "p95": 30.0
+      },
+      "updates_per_tick": 4,
+      "visuals": 8
+    },
+    "dwm_thumbnails": {
+      "commits_per_tick": 0,
+      "cpu_ms_per_switch": {
+        "count": 30,
+        "max": 31.25,
+        "mean": 5.729,
+        "median": 0.0,
+        "over_25ms": 2,
+        "over_33_3ms": 0,
+        "p95": 31.25
+      },
+      "flush_ms": {
+        "count": 890,
+        "max": 21.43,
+        "mean": 16.011,
+        "median": 15.979,
+        "over_25ms": 0,
+        "over_33_3ms": 0,
+        "p95": 18.319
+      },
+      "interval_ms": {
+        "count": 890,
+        "max": 49.032,
+        "mean": 16.665,
+        "median": 16.592,
+        "over_25ms": 1,
+        "over_33_3ms": 1,
+        "p95": 18.96
+      },
+      "parent_visuals": 0,
+      "property_calls_per_tick": 8,
+      "submit_ms": {
+        "count": 890,
+        "max": 1.861,
+        "mean": 0.625,
+        "median": 0.612,
+        "over_25ms": 0,
+        "over_33_3ms": 0,
+        "p95": 0.931
+      },
+      "switches": 30,
+      "ticks_per_switch": {
+        "count": 30,
+        "max": 30.0,
+        "mean": 29.667,
+        "median": 30.0,
+        "over_25ms": 30,
+        "over_33_3ms": 0,
+        "p95": 30.0
+      },
+      "updates_per_tick": 8,
+      "visuals": 8
+    },
+    "measured_switches": 30,
+    "switch_ms": 500.0,
+    "warmups": 5,
+    "windows": 8
+  },
+  "probe": {
+    "architecture": "x86_64",
+    "name": "dcomp-probe",
+    "os": "windows",
+    "pid": 11940,
+    "version": "0.1.0"
+  },
+  "scenarios": "Group"
+}

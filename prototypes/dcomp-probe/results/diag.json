@@ -1,0 +1,62 @@
+{
+  "diag": {
+    "rows": [
+      {
+        "hwnd": 2296070,
+        "name": "probe_backdrop",
+        "surface": "S_OK",
+        "view": "GetViewForHwnd: Element not found. (0x8002802B)"
+      },
+      {
+        "hwnd": 657316,
+        "name": "probe_foreground",
+        "surface": "The parameter is incorrect. (0x80070057)",
+        "view": "present after 0ms"
+      },
+      {
+        "hwnd": 1575508,
+        "name": "helper_source",
+        "surface": "The parameter is incorrect. (0x80070057)",
+        "view": "GetViewForHwnd: Element not found. (0x8002802B)"
+      }
+    ]
+  },
+  "environment": {
+    "area": {
+      "bottom": 500,
+      "left": 80,
+      "right": 720,
+      "top": 80
+    },
+    "dpi_y": 96,
+    "dwm_composition_enabled": true,
+    "group_area": {
+      "bottom": 600,
+      "left": 40,
+      "right": 1000,
+      "top": 40
+    },
+    "primary_screen": {
+      "height": 1200,
+      "width": 1920
+    },
+    "virtual_screen": {
+      "height": 1200,
+      "rect": {
+        "bottom": 1200,
+        "left": 0,
+        "right": 1920,
+        "top": 0
+      },
+      "width": 1920
+    }
+  },
+  "probe": {
+    "architecture": "x86_64",
+    "name": "dcomp-probe",
+    "os": "windows",
+    "pid": 10356,
+    "version": "0.1.0"
+  },
+  "scenarios": "Diag"
+}

@@ -1,0 +1,134 @@
+{
+  "environment": {
+    "area": {
+      "bottom": 500,
+      "left": 80,
+      "right": 720,
+      "top": 80
+    },
+    "dpi_y": 96,
+    "dwm_composition_enabled": true,
+    "group_area": {
+      "bottom": 600,
+      "left": 40,
+      "right": 1000,
+      "top": 40
+    },
+    "primary_screen": {
+      "height": 1200,
+      "width": 1920
+    },
+    "virtual_screen": {
+      "height": 1200,
+      "rect": {
+        "bottom": 1200,
+        "left": 0,
+        "right": 1920,
+        "top": 0
+      },
+      "width": 1920
+    }
+  },
+  "handoff": {
+    "reveal_arms": [
+      {
+        "measurement": {
+          "baseline": [
+            219.95,
+            219.95,
+            219.95
+          ],
+          "max_distance_from_native": 0.0,
+          "ms_off_native": 0.0,
+          "native": [
+            193.56,
+            104.08,
+            72.08
+          ],
+          "off_native_start_ms": null,
+          "peak_luma": 120.793,
+          "revealed_at_ms": 0.001,
+          "samples": 25,
+          "thumbnail_hidden_at_ms": 0.001,
+          "trough_luma": 120.793
+        },
+        "name": "extra_0_frames",
+        "retention_ms": 0.0
+      },
+      {
+        "measurement": {
+          "baseline": [
+            219.95,
+            219.95,
+            219.95
+          ],
+          "max_distance_from_native": 42.117,
+          "ms_off_native": 13.456,
+          "native": [
+            193.56,
+            104.08,
+            72.08
+          ],
+          "off_native_start_ms": 0.001,
+          "peak_luma": 120.793,
+          "revealed_at_ms": 0.001,
+          "samples": 25,
+          "thumbnail_hidden_at_ms": 27.526,
+          "trough_luma": 109.892
+        },
+        "name": "extra_1_frame",
+        "retention_ms": 16.7
+      },
+      {
+        "measurement": {
+          "baseline": [
+            219.95,
+            219.95,
+            219.95
+          ],
+          "max_distance_from_native": 42.117,
+          "ms_off_native": 30.415,
+          "native": [
+            193.56,
+            104.08,
+            72.08
+          ],
+          "off_native_start_ms": 0.001,
+          "peak_luma": 120.793,
+          "revealed_at_ms": 0.001,
+          "samples": 25,
+          "thumbnail_hidden_at_ms": 46.924,
+          "trough_luma": 109.892
+        },
+        "name": "extra_2_frames",
+        "retention_ms": 33.4
+      }
+    ],
+    "static": {
+      "native": [
+        193.56,
+        104.08,
+        72.08
+      ],
+      "overlap": [
+        214.0,
+        86.0,
+        40.0
+      ],
+      "overlap_luma_minus_native": -10.901,
+      "thumb_only": [
+        219.95,
+        219.95,
+        219.95
+      ]
+    }
+  },
+  "probe": {
+    "architecture": "x86_64",
+    "name": "dcomp-probe",
+    "os": "windows",
+    "pid": 10724,
+    "version": "0.1.0"
+  },
+  "scenarios": "Handoff"
+}
