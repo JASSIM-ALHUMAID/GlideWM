@@ -377,4 +377,18 @@ mod tests {
       previous = value;
     }
   }
+
+  #[test]
+  fn alpha_mask_makes_corners_transparent() {
+    let width = 64_u32;
+    let height = 64_u32;
+    let mut bits = vec![0x00FF_FFFF_u32; (width * height) as usize];
+    apply_alpha_mask(&mut bits, width, height);
+
+    let alpha = |x: u32, y: u32| bits[(y * width + x) as usize] >> 24;
+
+    assert_eq!(alpha(0, 0), 0, "corner must be transparent");
+    assert_eq!(alpha(width / 2, height / 2), 255, "center must be opaque");
+    assert_eq!(alpha(2, height / 2), 128, "edge band must be translucent");
+  }
 }

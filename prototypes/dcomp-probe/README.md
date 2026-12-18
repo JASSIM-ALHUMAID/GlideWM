@@ -9,10 +9,11 @@ The measured outcome is in [`prototype-results.md`](prototype-results.md).
 
 | Path | Purpose |
 |---|---|
+| `build.rs` | Embeds the application manifest (Windows 8+ awareness for layered child windows). |
 | `src/lib.rs` | Shared fixture scene, window classes and the GlideWM easing curve. |
 | `src/capture.rs` | Screen capture (`BitBlt`) and pixel sampling. |
 | `src/compose.rs` | DirectComposition device, target and visual wrapper. |
-| `src/shell_view.rs` | The shell `IApplicationView` cloak used by GlideWM. |
+| `src/shell_view.rs` | The shell `IApplicationView` cloak and the DWM cloak used by GlideWM. |
 | `src/bin/source_helper.rs` | Helper process owning the foreign source windows. |
 | `src/main.rs` | Probe entry point and report writer. |
 | `src/scenarios.rs` | Matrix, handoff, group and diagnostic runners. |
@@ -24,6 +25,7 @@ The measured outcome is in [`prototype-results.md`](prototype-results.md).
 ```powershell
 cd prototypes\dcomp-probe
 cargo build --release --offline
+cargo test --release --offline
 .\target\release\probe.exe --scenario all --out results\report.json
 ```
 
@@ -40,7 +42,9 @@ progress: the pixel measurements assume the test area is unobstructed.
 
 - `matrix` - acquisition and cloak behavior for a same-process layered child,
   a same-process layered top-level, foreign layered (uniform 70 % and
-  per-pixel alpha) and plain top-level windows.
+  per-pixel alpha) and plain top-level windows. Each case runs the hide modes
+  `dwm_cloak`, `owner_hide` and `shell_cloak`; `--only-mode <name>` restricts
+  the run (used to measure the shell cloak on a fresh surface).
 - `handoff` - static overlap opacity and reveal time series for DWM thumbnail
   retention of 0, 1 and 2 frames.
 - `group` - per-tick submission cost of animating two parent visuals versus

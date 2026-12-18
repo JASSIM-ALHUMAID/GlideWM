@@ -1,0 +1,405 @@
+{
+  "environment": {
+    "area": {
+      "bottom": 500,
+      "left": 80,
+      "right": 720,
+      "top": 80
+    },
+    "dpi_y": 96,
+    "dwm_composition_enabled": true,
+    "group_area": {
+      "bottom": 600,
+      "left": 40,
+      "right": 1000,
+      "top": 40
+    },
+    "primary_screen": {
+      "height": 1200,
+      "width": 1920
+    },
+    "virtual_screen": {
+      "height": 1200,
+      "rect": {
+        "bottom": 1200,
+        "left": 0,
+        "right": 1920,
+        "top": 0
+      },
+      "width": 1920
+    }
+  },
+  "matrix": {
+    "area": {
+      "bottom": 500,
+      "left": 80,
+      "right": 720,
+      "top": 80
+    },
+    "backdrop_patch": [
+      232.0,
+      232.0,
+      232.0
+    ],
+    "cases": [
+      {
+        "case": "same_process_layered_child",
+        "modes": [
+          {
+            "acquire": "S_OK",
+            "hidden": {
+              "apply_error": null,
+              "dwm_cloaked_flags": 1,
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 710.203,
+                "marker_distinct": 4,
+                "marker_samples": 42,
+                "near_native_frames": 0,
+                "patch_luma_max": 109.892,
+                "patch_luma_min": 109.892,
+                "patch_samples": 42,
+                "samples": 42
+              }
+            },
+            "mode": "dwm_cloak",
+            "revealed": {
+              "apply_error": null,
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 410.566,
+                "marker_distinct": 4,
+                "marker_samples": 25,
+                "near_native_frames": 0,
+                "patch_luma_max": 109.892,
+                "patch_luma_min": 109.892,
+                "patch_samples": 25,
+                "samples": 25
+              }
+            },
+            "visible": {
+              "alpha_class": "opaque",
+              "marker_distinct": 4,
+              "patch": [
+                214.0,
+                86.0,
+                40.0
+              ]
+            }
+          },
+          {
+            "acquire": "S_OK",
+            "hidden": {
+              "apply_error": null,
+              "dwm_cloaked_flags": 0,
+              "series": {
+                "blank_frames": 43,
+                "classification": "blank",
+                "duration_ms": 711.148,
+                "marker_distinct": 1,
+                "marker_samples": 43,
+                "near_native_frames": 0,
+                "patch_luma_max": 232.0,
+                "patch_luma_min": 232.0,
+                "patch_samples": 43,
+                "samples": 43
+              }
+            },
+            "mode": "owner_hide",
+            "revealed": {
+              "apply_error": null,
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 413.426,
+                "marker_distinct": 4,
+                "marker_samples": 25,
+                "near_native_frames": 0,
+                "patch_luma_max": 109.892,
+                "patch_luma_min": 109.892,
+                "patch_samples": 25,
+                "samples": 25
+              }
+            },
+            "visible": {
+              "alpha_class": "opaque",
+              "marker_distinct": 4,
+              "patch": [
+                214.0,
+                86.0,
+                40.0
+              ]
+            }
+          },
+          {
+            "acquire": "S_OK",
+            "hidden": {
+              "apply_error": "GetViewForHwnd: Element not found. (0x8002802B)",
+              "dwm_cloaked_flags": 0,
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 712.841,
+                "marker_distinct": 4,
+                "marker_samples": 43,
+                "near_native_frames": 0,
+                "patch_luma_max": 109.892,
+                "patch_luma_min": 109.892,
+                "patch_samples": 43,
+                "samples": 43
+              }
+            },
+            "mode": "shell_cloak",
+            "revealed": {
+              "apply_error": "GetViewForHwnd: Element not found. (0x8002802B)",
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 398.554,
+                "marker_distinct": 4,
+                "marker_samples": 24,
+                "near_native_frames": 0,
+                "patch_luma_max": 109.892,
+                "patch_luma_min": 109.892,
+                "patch_samples": 24,
+                "samples": 24
+              }
+            },
+            "visible": {
+              "alpha_class": "opaque",
+              "marker_distinct": 4,
+              "patch": [
+                214.0,
+                86.0,
+                40.0
+              ]
+            }
+          }
+        ],
+        "native_patch": [
+          219.0,
+          130.0,
+          98.0
+        ]
+      },
+      {
+        "case": "same_process_layered_toplevel",
+        "modes": [
+          {
+            "acquire": "S_OK",
+            "hidden": {
+              "apply_error": null,
+              "dwm_cloaked_flags": 1,
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 711.994,
+                "marker_distinct": 4,
+                "marker_samples": 43,
+                "near_native_frames": 0,
+                "patch_luma_max": 109.892,
+                "patch_luma_min": 109.892,
+                "patch_samples": 43,
+                "samples": 43
+              }
+            },
+            "mode": "dwm_cloak",
+            "revealed": {
+              "apply_error": null,
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 412.981,
+                "marker_distinct": 4,
+                "marker_samples": 25,
+                "near_native_frames": 0,
+                "patch_luma_max": 109.892,
+                "patch_luma_min": 109.892,
+                "patch_samples": 25,
+                "samples": 25
+              }
+            },
+            "visible": {
+              "alpha_class": "opaque",
+              "marker_distinct": 4,
+              "patch": [
+                214.0,
+                86.0,
+                40.0
+              ]
+            }
+          },
+          {
+            "acquire": "S_OK",
+            "hidden": {
+              "apply_error": null,
+              "dwm_cloaked_flags": 0,
+              "series": {
+                "blank_frames": 43,
+                "classification": "blank",
+                "duration_ms": 711.69,
+                "marker_distinct": 1,
+                "marker_samples": 43,
+                "near_native_frames": 0,
+                "patch_luma_max": 232.0,
+                "patch_luma_min": 232.0,
+                "patch_samples": 43,
+                "samples": 43
+              }
+            },
+            "mode": "owner_hide",
+            "revealed": {
+              "apply_error": null,
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 413.197,
+                "marker_distinct": 4,
+                "marker_samples": 25,
+                "near_native_frames": 25,
+                "patch_luma_max": 146.611,
+                "patch_luma_min": 146.611,
+                "patch_samples": 25,
+                "samples": 25
+              }
+            },
+            "visible": {
+              "alpha_class": "opaque",
+              "marker_distinct": 4,
+              "patch": [
+                214.0,
+                86.0,
+                40.0
+              ]
+            }
+          },
+          {
+            "acquire": "S_OK",
+            "hidden": {
+              "apply_error": null,
+              "dwm_cloaked_flags": 2,
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 716.263,
+                "marker_distinct": 4,
+                "marker_samples": 43,
+                "near_native_frames": 0,
+                "patch_luma_max": 109.892,
+                "patch_luma_min": 109.892,
+                "patch_samples": 43,
+                "samples": 43
+              }
+            },
+            "mode": "shell_cloak",
+            "revealed": {
+              "apply_error": null,
+              "series": {
+                "blank_frames": 0,
+                "classification": "live",
+                "duration_ms": 407.749,
+                "marker_distinct": 4,
+                "marker_samples": 24,
+                "near_native_frames": 0,
+                "patch_luma_max": 109.892,
+                "patch_luma_min": 109.892,
+                "patch_samples": 24,
+                "samples": 24
+              }
+            },
+            "visible": {
+              "alpha_class": "opaque",
+              "marker_distinct": 4,
+              "patch": [
+                214.0,
+                86.0,
+                40.0
+              ]
+            }
+          }
+        ],
+        "native_patch": [
+          219.0,
+          130.0,
+          98.0
+        ]
+      },
+      {
+        "case": "foreign_layered_top_70",
+        "modes": [
+          {
+            "acquire": "The parameter is incorrect. (0x80070057)",
+            "mode": "dwm_cloak"
+          },
+          {
+            "acquire": "The parameter is incorrect. (0x80070057)",
+            "mode": "owner_hide"
+          },
+          {
+            "acquire": "The parameter is incorrect. (0x80070057)",
+            "mode": "shell_cloak"
+          }
+        ],
+        "native_patch": [
+          219.0,
+          130.0,
+          98.0
+        ]
+      },
+      {
+        "case": "foreign_per_pixel_alpha",
+        "modes": [
+          {
+            "acquire": "The parameter is incorrect. (0x80070057)",
+            "mode": "dwm_cloak"
+          },
+          {
+            "acquire": "The parameter is incorrect. (0x80070057)",
+            "mode": "owner_hide"
+          },
+          {
+            "acquire": "The parameter is incorrect. (0x80070057)",
+            "mode": "shell_cloak"
+          }
+        ],
+        "native_patch": [
+          214.0,
+          86.0,
+          40.0
+        ]
+      },
+      {
+        "case": "foreign_plain_top",
+        "modes": [
+          {
+            "acquire": "The parameter is incorrect. (0x80070057)",
+            "mode": "dwm_cloak"
+          },
+          {
+            "acquire": "The parameter is incorrect. (0x80070057)",
+            "mode": "owner_hide"
+          },
+          {
+            "acquire": "The parameter is incorrect. (0x80070057)",
+            "mode": "shell_cloak"
+          }
+        ],
+        "native_patch": [
+          214.0,
+          86.0,
+          40.0
+        ]
+      }
+    ]
+  },
+  "probe": {
+    "architecture": "x86_64",
+    "name": "dcomp-probe",
+    "os": "windows",
+    "pid": 20200,
+    "version": "0.1.0"
+  },
+  "scenarios": "Matrix"
+}

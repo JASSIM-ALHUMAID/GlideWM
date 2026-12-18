@@ -63,7 +63,7 @@
             219.95
           ],
           "max_distance_from_native": 42.117,
-          "ms_off_native": 13.456,
+          "ms_off_native": 30.131,
           "native": [
             193.56,
             104.08,
@@ -73,7 +73,7 @@
           "peak_luma": 120.793,
           "revealed_at_ms": 0.001,
           "samples": 25,
-          "thumbnail_hidden_at_ms": 27.526,
+          "thumbnail_hidden_at_ms": 30.132,
           "trough_luma": 109.892
         },
         "name": "extra_1_frame",
@@ -87,7 +87,7 @@
             219.95
           ],
           "max_distance_from_native": 42.117,
-          "ms_off_native": 30.415,
+          "ms_off_native": 47.053,
           "native": [
             193.56,
             104.08,
@@ -97,7 +97,7 @@
           "peak_luma": 120.793,
           "revealed_at_ms": 0.001,
           "samples": 25,
-          "thumbnail_hidden_at_ms": 46.924,
+          "thumbnail_hidden_at_ms": 47.054,
           "trough_luma": 109.892
         },
         "name": "extra_2_frames",
@@ -127,7 +127,7 @@
     "architecture": "x86_64",
     "name": "dcomp-probe",
     "os": "windows",
-    "pid": 10724,
+    "pid": 21292,
     "version": "0.1.0"
   },
   "scenarios": "Handoff"

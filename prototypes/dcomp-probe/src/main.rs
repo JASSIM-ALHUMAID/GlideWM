@@ -29,8 +29,7 @@ use std::{
 };
 
 use dcomp_probe::shell_view::ShellViews;
-use serde_json::{json, Value};
-use windows::Win32::{
+use serde_json::{json, Value};use windows::Win32::{
   Foundation::RECT,
   Graphics::{
     Dwm::DwmIsCompositionEnabled,
@@ -82,7 +81,7 @@ impl Scenario {
 
   /// Whether the diagnostic suite runs.
   const fn diag(self) -> bool {
-    matches!(self, Self::Diag)
+    matches!(self, Self::Diag | Self::All)
   }
 }
 
@@ -91,6 +90,7 @@ struct Args {
   scenario: Scenario,
   out: PathBuf,
   watchdog: Duration,
+  modes: Vec<scenarios::HideMode>,
 }
 
 impl Args {
@@ -100,6 +100,7 @@ impl Args {
       scenario: Scenario::All,
       out: PathBuf::from("results/report.json"),
       watchdog: Duration::from_secs(300),
+      modes: scenarios::HideMode::ALL.to_vec(),
     };
 
     let mut iter = env::args().skip(1);
@@ -119,6 +120,14 @@ impl Args {
           if let Some(value) = iter.next() {
             if let Ok(seconds) = value.parse::<u64>() {
               args.watchdog = Duration::from_secs(seconds);
+            }
+          }
+        }
+        "--only-mode" => {
+          if let Some(value) = iter.next() {
+            if let Some(mode) = scenarios::HideMode::parse(&value) {
+              args.modes.retain(|existing| *existing != mode);
+              args.modes.push(mode);
             }
           }
         }
@@ -174,7 +183,7 @@ fn main() {
 
   if args.scenario.matrix() {
     eprintln!("running matrix");
-    report["matrix"] = scenarios::run_matrix(&shell);
+    report["matrix"] = scenarios::run_matrix(&shell, &args.modes);
   }
 
   if args.scenario.diag() {
@@ -184,7 +193,7 @@ fn main() {
 
   if args.scenario.handoff() {
     eprintln!("running handoff");
-    report["handoff"] = scenarios::run_handoff();
+    report["handoff"] = scenarios::run_handoff(&raw_dir);
   }
 
   if args.scenario.group() {

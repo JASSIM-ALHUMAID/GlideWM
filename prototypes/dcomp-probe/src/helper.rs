@@ -108,10 +108,13 @@ impl Helper {
     ))
   }
 
-  /// Handles of the helper's source windows.
-  #[must_use]
-  pub fn windows(&self) -> &[HWND] {
-    &self.windows
+  /// First source window of the helper.
+  pub fn first_window(&self) -> Result<HWND, String> {
+    self
+      .windows
+      .first()
+      .copied()
+      .ok_or_else(|| "helper has no source window".to_string())
   }
 
   /// Posts a control message to every source window.

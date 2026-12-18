@@ -40,47 +40,47 @@
       "commits_per_tick": 1,
       "cpu_ms_per_switch": {
         "count": 30,
-        "max": 31.25,
-        "mean": 5.729,
+        "max": 15.625,
+        "mean": 0.521,
         "median": 0.0,
-        "over_25ms": 3,
+        "over_25ms": 0,
         "over_33_3ms": 0,
-        "p95": 31.25
+        "p95": 0.0
       },
       "flush_ms": {
-        "count": 877,
-        "max": 38.588,
-        "mean": 16.667,
-        "median": 16.63,
-        "over_25ms": 6,
-        "over_33_3ms": 1,
-        "p95": 19.022
+        "count": 879,
+        "max": 19.978,
+        "mean": 16.583,
+        "median": 16.583,
+        "over_25ms": 0,
+        "over_33_3ms": 0,
+        "p95": 18.144
       },
       "interval_ms": {
-        "count": 877,
-        "max": 47.607,
-        "mean": 16.801,
-        "median": 16.712,
-        "over_25ms": 8,
-        "over_33_3ms": 2,
-        "p95": 19.135
+        "count": 879,
+        "max": 48.983,
+        "mean": 16.705,
+        "median": 16.661,
+        "over_25ms": 1,
+        "over_33_3ms": 1,
+        "p95": 18.259
       },
       "parent_visuals": 2,
       "property_calls_per_tick": 4,
       "submit_ms": {
-        "count": 877,
-        "max": 0.428,
-        "mean": 0.087,
-        "median": 0.079,
+        "count": 879,
+        "max": 0.789,
+        "mean": 0.084,
+        "median": 0.077,
         "over_25ms": 0,
         "over_33_3ms": 0,
-        "p95": 0.142
+        "p95": 0.137
       },
       "switches": 30,
       "ticks_per_switch": {
         "count": 30,
         "max": 30.0,
-        "mean": 29.233,
+        "mean": 29.3,
         "median": 29.0,
         "over_25ms": 30,
         "over_33_3ms": 0,
@@ -93,49 +93,49 @@
       "commits_per_tick": 0,
       "cpu_ms_per_switch": {
         "count": 30,
-        "max": 31.25,
-        "mean": 5.729,
+        "max": 15.625,
+        "mean": 2.604,
         "median": 0.0,
-        "over_25ms": 2,
-        "over_33_3ms": 0,
-        "p95": 31.25
-      },
-      "flush_ms": {
-        "count": 890,
-        "max": 21.43,
-        "mean": 16.011,
-        "median": 15.979,
         "over_25ms": 0,
         "over_33_3ms": 0,
-        "p95": 18.319
+        "p95": 15.625
+      },
+      "flush_ms": {
+        "count": 888,
+        "max": 19.387,
+        "mean": 16.077,
+        "median": 16.075,
+        "over_25ms": 0,
+        "over_33_3ms": 0,
+        "p95": 17.933
       },
       "interval_ms": {
-        "count": 890,
-        "max": 49.032,
-        "mean": 16.665,
-        "median": 16.592,
+        "count": 888,
+        "max": 83.322,
+        "mean": 16.712,
+        "median": 16.663,
         "over_25ms": 1,
         "over_33_3ms": 1,
-        "p95": 18.96
+        "p95": 18.519
       },
       "parent_visuals": 0,
       "property_calls_per_tick": 8,
       "submit_ms": {
-        "count": 890,
-        "max": 1.861,
-        "mean": 0.625,
-        "median": 0.612,
+        "count": 888,
+        "max": 1.465,
+        "mean": 0.571,
+        "median": 0.539,
         "over_25ms": 0,
         "over_33_3ms": 0,
-        "p95": 0.931
+        "p95": 0.879
       },
       "switches": 30,
       "ticks_per_switch": {
         "count": 30,
         "max": 30.0,
-        "mean": 29.667,
+        "mean": 29.6,
         "median": 30.0,
-        "over_25ms": 30,
+        "over_25ms": 29,
         "over_33_3ms": 0,
         "p95": 30.0
       },
@@ -151,7 +151,7 @@
     "architecture": "x86_64",
     "name": "dcomp-probe",
     "os": "windows",
-    "pid": 11940,
+    "pid": 17520,
     "version": "0.1.0"
   },
   "scenarios": "Group"

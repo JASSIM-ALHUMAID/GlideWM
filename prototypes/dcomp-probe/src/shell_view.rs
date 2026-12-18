@@ -11,7 +11,10 @@ use windows::{
   core::{ComInterface, IUnknown, IUnknown_Vtbl, GUID, HRESULT},
   Win32::{
     Foundation::HWND,
-    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+    Graphics::Dwm::{
+      DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAK,
+      DWMWA_CLOAKED,
+    },
     System::Com::{
       CoCreateInstance, CoInitializeEx, IServiceProvider,
       CLSCTX_ALL, COINIT_APARTMENTTHREADED,
@@ -118,6 +121,27 @@ pub fn dwm_cloaked_flags(window: HWND) -> Option<u32> {
 #[must_use]
 pub fn is_dwm_cloaked(window: HWND) -> bool {
   dwm_cloaked_flags(window).is_some_and(|flags| flags != 0)
+}
+
+/// Applies or clears the DWM cloak (`DWMWA_CLOAK`) of a window.
+///
+/// Microsoft recommends this cloak when a layered window must be hidden
+/// while its content stays composed into a DirectComposition surface.
+pub fn set_dwm_cloak(window: HWND, cloaked: bool) -> Result<(), String> {
+  let value: i32 = i32::from(cloaked);
+
+  // SAFETY: `value` is a valid `i32` buffer of the announced size.
+  let result = unsafe {
+    DwmSetWindowAttribute(
+      window,
+      DWMWA_CLOAK,
+      (&raw const value).cast(),
+      size_of::<i32>() as u32,
+    )
+  };
+
+  result
+    .map_err(|err| format!("DwmSetWindowAttribute(DWMWA_CLOAK): {err}"))
 }
 
 /// Undocumented COM interface for the shell's application views.

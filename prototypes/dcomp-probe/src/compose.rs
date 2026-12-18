@@ -13,6 +13,7 @@ use windows::{
 
 /// A DirectComposition device bound to one overlay window.
 pub struct Composition {
+  window: HWND,
   device: IDCompositionDevice,
   target: IDCompositionTarget,
   root: IDCompositionVisual,
@@ -33,11 +34,18 @@ impl Composition {
       device.Commit()?;
 
       Ok(Self {
+        window,
         device,
         target,
         root,
       })
     }
+  }
+
+  /// The overlay window this composition is bound to.
+  #[must_use]
+  pub fn window(&self) -> HWND {
+    self.window
   }
 
   /// The root visual of the overlay.
@@ -107,6 +115,15 @@ impl Composition {
   pub fn commit(&self) -> Result<()> {
     // SAFETY: The device is live.
     unsafe { self.device.Commit() }
+  }
+
+  /// Removes every visual from the root and commits.
+  pub fn remove_all(&self) -> Result<()> {
+    // SAFETY: The root belongs to this device.
+    unsafe {
+      self.root.RemoveAllVisuals()?;
+      self.device.Commit()
+    }
   }
 
   /// Detaches all visuals from the overlay.

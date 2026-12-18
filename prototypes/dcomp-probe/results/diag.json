@@ -2,19 +2,19 @@
   "diag": {
     "rows": [
       {
-        "hwnd": 2296070,
+        "hwnd": 4000002,
         "name": "probe_backdrop",
         "surface": "S_OK",
         "view": "GetViewForHwnd: Element not found. (0x8002802B)"
       },
       {
-        "hwnd": 657316,
+        "hwnd": 327746,
         "name": "probe_foreground",
         "surface": "The parameter is incorrect. (0x80070057)",
         "view": "present after 0ms"
       },
       {
-        "hwnd": 1575508,
+        "hwnd": 2231184,
         "name": "helper_source",
         "surface": "The parameter is incorrect. (0x80070057)",
         "view": "GetViewForHwnd: Element not found. (0x8002802B)"
@@ -55,7 +55,7 @@
     "architecture": "x86_64",
     "name": "dcomp-probe",
     "os": "windows",
-    "pid": 10356,
+    "pid": 20044,
     "version": "0.1.0"
   },
   "scenarios": "Diag"

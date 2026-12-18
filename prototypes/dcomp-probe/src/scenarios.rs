@@ -15,7 +15,7 @@ use std::{
 use dcomp_probe::{
   capture::{capture, Frame},
   compose::Composition,
-  shell_view::{dwm_cloaked_flags, ShellViews},
+  shell_view::{dwm_cloaked_flags, set_dwm_cloak, ShellViews},
   CubicBezier, MARKER_RECT, PATCH_RECT, SRC_H, SRC_W, WM_PROBE_HIDE,
   WM_PROBE_SHOW,
 };
@@ -73,12 +73,6 @@ const MARKER_AT: (i32, i32) = (
   SOURCE_OFF_X + MARKER_RECT.0 + MARKER_RECT.2 / 2,
   SOURCE_OFF_Y + MARKER_RECT.1 + MARKER_RECT.3 / 2,
 );
-const CORNER_AT: (i32, i32) = (
-  SOURCE_OFF_X + SRC_W - 36 + 12,
-  SOURCE_OFF_Y + SRC_H - 36 + 12,
-);const EXTERIOR_AT: (i32, i32) = (20, 20);
-const SOURCE_CORNER_AT: (i32, i32) = (SOURCE_OFF_X + 4, SOURCE_OFF_Y + 4);
-const SOURCE_EDGE_AT: (i32, i32) = (SOURCE_OFF_X + 2, SOURCE_OFF_Y + 120);
 
 /// An RGB color as floating point channels.
 type Rgb = (f64, f64, f64);
@@ -97,14 +91,14 @@ fn stage(text: &str) {
 
 /// Runs the compatibility matrix.
 #[must_use]
-pub fn run_matrix(shell: &ShellViews) -> Value {
-  match matrix_impl(shell) {
+pub fn run_matrix(shell: &ShellViews, modes: &[HideMode]) -> Value {
+  match matrix_impl(shell, modes) {
     Ok(value) => value,
     Err(err) => json!({ "error": err }),
   }
 }
 
-fn matrix_impl(shell: &ShellViews) -> Result<Value, String> {
+fn matrix_impl(shell: &ShellViews, modes: &[HideMode]) -> Result<Value, String> {
   stage("create backdrop");
   let backdrop = probe_windows::create_backdrop(AREA)?;
   stage("create overlay");
@@ -128,11 +122,17 @@ fn matrix_impl(shell: &ShellViews) -> Result<Value, String> {
     MatrixCase::ForeignPlain,
   ] {
     stage(case.name());
-    cases.push(run_matrix_case(case, backdrop, overlay, shell, background));
+    cases.push(run_matrix_case(
+      case, backdrop, overlay, shell, background, modes,
+    ));
   }
 
   probe_windows::set_visible(overlay, false);
-  probe_windows::set_visible(backdrop, false);
+  // SAFETY: The windows belong to this process.
+  unsafe {
+    let _ = DestroyWindow(overlay);
+    let _ = DestroyWindow(backdrop);
+  }
 
   Ok(json!({
     "area": rect_json(AREA),
@@ -180,8 +180,9 @@ fn run_matrix_case(
   overlay: HWND,
   shell: &ShellViews,
   background: Rgb,
+  modes: &[HideMode],
 ) -> Value {
-  match matrix_case_impl(case, backdrop, overlay, shell, background) {
+  match matrix_case_impl(case, backdrop, overlay, shell, background, modes) {
     Ok(value) => value,
     Err(err) => {
       eprintln!("[case error] {}: {err}", case.name());
@@ -196,6 +197,7 @@ fn matrix_case_impl(
   overlay: HWND,
   shell: &ShellViews,
   background: Rgb,
+  modes_to_run: &[HideMode],
 ) -> Result<Value, String> {
   let fixture = match case {
     MatrixCase::SameProcessChild => Fixture::Owned(
@@ -229,7 +231,7 @@ fn matrix_case_impl(
       height: SRC_H,
     })?),
   };
-  let source = fixture.source();
+  let source = fixture.source()?;
   stage(&format!("{}: fixture {:?}", case.name(), source));
 
   // Native appearance over the backdrop, without the overlay.
@@ -253,108 +255,19 @@ fn matrix_case_impl(
   let composition = Composition::new(overlay)
     .map_err(|err| format!("DirectComposition device: {err}"))?;
 
-  stage("acquire surface");
-  let surface = match composition.surface_from_hwnd(source) {
-    Ok(surface) => surface,
-    Err(err) => {
-      return Ok(json!({
-        "case": case.name(),
-        "native_patch": rgb_json(native),
-        "acquire": format!("{err}"),
-        "note": "CreateSurfaceFromHwnd failed; no visual was attached.",
-      }));
-    }
-  };
-
-  let visible = (|| -> Result<Value, String> {
-    let visual = composition
-      .visual()
-      .map_err(|err| format!("CreateVisual: {err}"))?;
-    composition
-      .set_content(&visual, &surface)
-      .map_err(|err| format!("SetContent: {err}"))?;
-    composition
-      .set_offset(&visual, SOURCE_OFF_X as f32, SOURCE_OFF_Y as f32)
-      .map_err(|err| format!("SetOffset: {err}"))?;
-    composition
-      .add_child(composition.root(), &visual, None)
-      .map_err(|err| format!("AddVisual: {err}"))?;
-    composition
-      .commit()
-      .map_err(|err| format!("Commit: {err}"))?;
-    stage("wait frame");
-    wait_frame();
-    stage("frame done");
-
-    probe_windows::pump_for(Duration::from_millis(200));
-    stage("visible capture");
-    let frame = capture(AREA)?;
-    let patch = sample(&frame, PATCH_AT);
-    let corner_marker = sample(&frame, CORNER_AT);
-    let exterior = sample(&frame, EXTERIOR_AT);
-    let corner = sample(&frame, SOURCE_CORNER_AT);
-    let edge = sample(&frame, SOURCE_EDGE_AT);
-    let series = capture_series(AREA, Duration::from_millis(700));
-
-    Ok(json!({
-      "patch": patch.map(rgb_json),
-      "alpha_class": patch.map(|p| classify_alpha(p, native, background)),
-      "patch_over_background": patch.map(|p| source_over(p, background)),
-      "marker_distinct": distinct_count(&series_marker(&series), 25.0),
-      "corner_marker": corner_marker.map(rgb_json),
-      "exterior": exterior.map(rgb_json),
-      "exterior_matches_backdrop": exterior.is_some_and(|e| distance(e, background) < 8.0),
-      "corner": corner.map(rgb_json),
-      "edge": edge.map(rgb_json),
-      "corner_matches_backdrop": corner.is_some_and(|c| distance(c, background) < 8.0),
-    }))
-  })();
-
-  // Owner hide: `ShowWindow(SW_HIDE)` from the owning process.
-  stage("owner hide");
-  fixture.set_visible(false);
-  probe_windows::pump_for(Duration::from_millis(150));
-  let owner_hidden = summarize_series(
-    &capture_series(AREA, Duration::from_millis(900)),
-    background,
-    native,
-  );
-
-  // Owner show: reveals the native window under the still-present proxy.
-  stage("owner show");
-  fixture.set_visible(true);
-  let owner_revealed = summarize_series(
-    &capture_series(AREA, Duration::from_millis(500)),
-    background,
-    native,
-  );
-
-  // Shell cloak, the production hide path.
-  stage("shell cloak");
-  let cloak_set = shell.set_cloak(source, true).err();
-  probe_windows::pump_for(Duration::from_millis(150));
-  let cloak_flags = dwm_cloaked_flags(source);
-  let shell_cloaked = summarize_series(
-    &capture_series(AREA, Duration::from_millis(900)),
-    background,
-    native,
-  );
-  stage("shell uncloak");
-  let uncloak = shell.set_cloak(source, false);
-  probe_windows::pump_for(Duration::from_millis(150));
-  let uncloaked_frame = capture(AREA)?;
-  let uncloaked_patch = sample(&uncloaked_frame, PATCH_AT);
-
-  // Is the proxy alive after the cloak cycle? With the source hidden
-  // again, anything visible in the patch can only come from the surface.
-  fixture.set_visible(false);
-  probe_windows::pump_for(Duration::from_millis(150));
-  let after_cycle_hidden = summarize_series(
-    &capture_series(AREA, Duration::from_millis(300)),
-    background,
-    native,
-  );
-  fixture.set_visible(true);
+  let mut modes = Vec::new();
+  for &mode in modes_to_run {
+    stage(&format!("{}: mode {}", case.name(), mode.name()));
+    modes.push(run_hide_mode(
+      &composition,
+      &fixture,
+      source,
+      shell,
+      mode,
+      background,
+      native,
+    ));
+  }
 
   stage("cleanup");
   let _ = composition.clear();
@@ -363,20 +276,170 @@ fn matrix_case_impl(
   Ok(json!({
     "case": case.name(),
     "native_patch": rgb_json(native),
+    "modes": modes,
+  }))
+}
+
+/// Hide mechanism exercised on one source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HideMode {
+  /// `ShowWindow(SW_HIDE)` by the owning process.
+  OwnerHide,
+  /// DWM cloak (`DWMWA_CLOAK`), the cloak Microsoft recommends for
+  /// keeping layered content composed.
+  DwmCloak,
+  /// Shell application-view cloak, GlideWM's production hide path.
+  ShellCloak,
+}
+
+impl HideMode {
+  /// All hide modes, in the order they were first measured.
+  pub const ALL: [Self; 3] =
+    [Self::DwmCloak, Self::OwnerHide, Self::ShellCloak];
+
+  /// Parses a mode name from the command line.
+  pub fn parse(value: &str) -> Option<Self> {
+    match value {
+      "dwm_cloak" => Some(Self::DwmCloak),
+      "owner_hide" => Some(Self::OwnerHide),
+      "shell_cloak" => Some(Self::ShellCloak),
+      _ => None,
+    }
+  }
+
+  /// Name used in the report.
+  const fn name(self) -> &'static str {
+    match self {
+      Self::OwnerHide => "owner_hide",
+      Self::DwmCloak => "dwm_cloak",
+      Self::ShellCloak => "shell_cloak",
+    }
+  }
+
+  /// Applies or clears the hide mechanism.
+  fn apply(
+    self,
+    fixture: &Fixture,
+    source: HWND,
+    shell: &ShellViews,
+    hidden: bool,
+  ) -> Result<(), String> {
+    match self {
+      Self::OwnerHide => {
+        fixture.set_visible(!hidden);
+        Ok(())
+      }
+      Self::DwmCloak => set_dwm_cloak(source, hidden),
+      Self::ShellCloak => shell.set_cloak(source, hidden),
+    }
+  }
+}
+
+/// Acquires a fresh surface, measures it, then applies one hide mode.
+fn run_hide_mode(
+  composition: &Composition,
+  fixture: &Fixture,
+  source: HWND,
+  shell: &ShellViews,
+  mode: HideMode,
+  background: Rgb,
+  native: Rgb,
+) -> Value {
+  match hide_mode_impl(
+    composition,
+    fixture,
+    source,
+    shell,
+    mode,
+    background,
+    native,
+  ) {
+    Ok(value) => value,
+    Err(err) => json!({ "mode": mode.name(), "error": err }),
+  }
+}
+
+fn hide_mode_impl(
+  composition: &Composition,
+  fixture: &Fixture,
+  source: HWND,
+  shell: &ShellViews,
+  mode: HideMode,
+  background: Rgb,
+  native: Rgb,
+) -> Result<Value, String> {
+  let surface = match composition.surface_from_hwnd(source) {
+    Ok(surface) => surface,
+    Err(err) => {
+      return Ok(json!({
+        "mode": mode.name(),
+        "acquire": format!("{err}"),
+      }));
+    }
+  };
+
+  let visual = composition
+    .visual()
+    .map_err(|err| format!("CreateVisual: {err}"))?;
+  composition
+    .set_content(&visual, &surface)
+    .map_err(|err| format!("SetContent: {err}"))?;
+  composition
+    .set_offset(&visual, SOURCE_OFF_X as f32, SOURCE_OFF_Y as f32)
+    .map_err(|err| format!("SetOffset: {err}"))?;
+  composition
+    .add_child(composition.root(), &visual, None)
+    .map_err(|err| format!("AddVisual: {err}"))?;
+  composition
+    .commit()
+    .map_err(|err| format!("Commit: {err}"))?;
+  wait_frame();
+
+  // The source may have been raised above the overlay by its owner, so
+  // put the overlay back on top before every measurement.
+  probe_windows::raise_overlay(composition.window());
+  probe_windows::pump_for(Duration::from_millis(200));
+
+  let visible_frame = capture(AREA)?;
+  let visible_patch = sample(&visible_frame, PATCH_AT);
+  let visible_series = capture_series(AREA, Duration::from_millis(400));
+
+  let hide_error = mode.apply(fixture, source, shell, true).err();
+  probe_windows::pump_for(Duration::from_millis(150));
+  let flags = dwm_cloaked_flags(source);
+  let hidden = summarize_series(
+    &capture_series(AREA, Duration::from_millis(700)),
+    background,
+    native,
+  );
+
+  let undo_error = mode.apply(fixture, source, shell, false).err();
+  probe_windows::pump_for(Duration::from_millis(150));
+  let revealed = summarize_series(
+    &capture_series(AREA, Duration::from_millis(400)),
+    background,
+    native,
+  );
+
+  let _ = composition.remove_all();
+
+  Ok(json!({
+    "mode": mode.name(),
     "acquire": "S_OK",
-    "visible": visible?,
-    "owner_hidden": owner_hidden,
-    "owner_revealed": owner_revealed,
-    "shell_cloak": {
-      "set_error": cloak_set,
-      "dwm_cloaked_flags": cloak_flags,
-      "series": shell_cloaked,
+    "visible": {
+      "patch": visible_patch.map(rgb_json),
+      "alpha_class": visible_patch.map(|p| classify_alpha(p, native, background)),
+      "marker_distinct": distinct_count(&series_marker(&visible_series), 25.0),
     },
-    "shell_uncloak": {
-      "error": uncloak.err(),
-      "patch": uncloaked_patch.map(rgb_json),
+    "hidden": {
+      "apply_error": hide_error,
+      "dwm_cloaked_flags": flags,
+      "series": hidden,
     },
-    "surface_after_cycle_source_hidden": after_cycle_hidden,
+    "revealed": {
+      "apply_error": undo_error,
+      "series": revealed,
+    },
   }))
 }
 
@@ -388,10 +451,10 @@ enum Fixture {
 
 impl Fixture {
   /// Handle of the source window.
-  fn source(&self) -> HWND {
+  fn source(&self) -> Result<HWND, String> {
     match self {
-      Self::Helper(helper) => helper.windows()[0],
-      Self::Owned(window) => *window,
+      Self::Helper(helper) => helper.first_window(),
+      Self::Owned(window) => Ok(*window),
     }
   }
 
@@ -429,8 +492,7 @@ impl Drop for Fixture {
   }
 }
 
-/// Runs a shell-view diagnostic over probe, foreground and helper windows.
-#[must_use]
+/// Runs a shell-view diagnostic over probe, foreground and helper windows.#[must_use]
 pub fn run_diag(shell: &ShellViews) -> Value {
   match diag_impl(shell) {
     Ok(value) => value,
@@ -448,7 +510,7 @@ fn diag_impl(shell: &ShellViews) -> Result<Value, String> {
     width: SRC_W,
     height: SRC_H,
   })?;
-  let source = helper.windows()[0];
+  let source = helper.first_window()?;
 
   let overlay = probe_windows::create_overlay(AREA)?;
   probe_windows::raise_overlay(overlay);
@@ -466,7 +528,7 @@ fn diag_impl(shell: &ShellViews) -> Result<Value, String> {
     ("helper_source", source),
   ] {
     let started = Instant::now();
-    let mut outcome = String::new();
+    let mut outcome = "missing".to_string();
     loop {
       match shell.has_view(window) {
         Ok(true) => {
@@ -476,7 +538,7 @@ fn diag_impl(shell: &ShellViews) -> Result<Value, String> {
           );
           break;
         }
-        Ok(false) => outcome = "missing".to_string(),
+        Ok(false) => {}
         Err(err) => outcome = err,
       }
 
@@ -500,6 +562,13 @@ fn diag_impl(shell: &ShellViews) -> Result<Value, String> {
     }));
   }
 
+  let _ = composition.clear();
+  // SAFETY: The windows belong to this process.
+  unsafe {
+    let _ = DestroyWindow(overlay);
+    let _ = DestroyWindow(backdrop);
+  }
+
   Ok(json!({ "rows": rows }))
 }
 
@@ -509,14 +578,14 @@ fn diag_impl(shell: &ShellViews) -> Result<Value, String> {
 /// production shell cloak is not applied here: the unsigned probe has no
 /// shell application view for foreign windows.
 #[must_use]
-pub fn run_handoff() -> Value {
-  match handoff_impl() {
+pub fn run_handoff(out_dir: &Path) -> Value {
+  match handoff_impl(out_dir) {
     Ok(value) => value,
     Err(err) => json!({ "error": err }),
   }
 }
 
-fn handoff_impl() -> Result<Value, String> {
+fn handoff_impl(out_dir: &Path) -> Result<Value, String> {
   let _backdrop = probe_windows::create_backdrop(AREA)?;
   let helper = Helper::spawn(SourceSpec {
     kind: HelperKind::Layered70,
@@ -526,7 +595,7 @@ fn handoff_impl() -> Result<Value, String> {
     width: SRC_W,
     height: SRC_H,
   })?;
-  let source = helper.windows()[0];
+  let source = helper.first_window()?;
 
   let thumbnail_overlay = probe_windows::create_overlay(AREA)?;
   probe_windows::raise_overlay(thumbnail_overlay);
@@ -561,18 +630,18 @@ fn handoff_impl() -> Result<Value, String> {
   set_thumbnail(thumbnail, destination, source_rect, 255, false)?;
   probe_windows::pump_for(Duration::from_millis(250));
   let native = measure_patch(patch_area, Duration::from_millis(300))?;
-  let _ = save_area("handoff-native.bmp");
+  let _ = save_area(out_dir, "handoff-native.bmp");
 
   helper.send(WM_PROBE_HIDE);
   set_thumbnail(thumbnail, destination, source_rect, 255, true)?;
   probe_windows::pump_for(Duration::from_millis(250));
   let thumb_only = measure_patch(patch_area, Duration::from_millis(300))?;
-  let _ = save_area("handoff-thumb-only.bmp");
+  let _ = save_area(out_dir, "handoff-thumb-only.bmp");
 
   helper.send(WM_PROBE_SHOW);
   probe_windows::pump_for(Duration::from_millis(250));
   let overlap = measure_patch(patch_area, Duration::from_millis(300))?;
-  let _ = save_area("handoff-overlap.bmp");
+  let _ = save_area(out_dir, "handoff-overlap.bmp");
 
   result["static"] = json!({
     "native": rgb_json(native),
@@ -678,15 +747,15 @@ fn reveal_arm(
     .fold(0.0, f64::max);
   let mut off_native_start: Option<f64> = None;
   let mut off_native_duration = 0.0;
-  let mut previous_at = 0.0;
-  for (at, color) in &samples {
+  for pair in samples.windows(2) {
+    let (at, color) = &pair[0];
+    let (next_at, _) = &pair[1];
     if distance(*color, native) > 10.0 {
       if off_native_start.is_none() {
         off_native_start = Some(*at);
       }
-      off_native_duration += at - previous_at;
+      off_native_duration += next_at - at;
     }
-    previous_at = *at;
   }
 
   Ok(json!({
@@ -1125,9 +1194,8 @@ fn save_snapshot(out_dir: &Path, name: &str) -> Result<(), String> {
     .map_err(|err| format!("save {path:?}: {err}"))
 }
 
-/// Captures the test area and writes it to `results/raw/{name}`.
-fn save_area(name: &str) -> Result<(), String> {
-  let dir = Path::new("results/raw");
+/// Captures the test area and writes it to `dir/name`.
+fn save_area(dir: &Path, name: &str) -> Result<(), String> {
   fs::create_dir_all(dir).map_err(|err| format!("create {dir:?}: {err}"))?;
   let frame = capture(AREA)?;
   let path = dir.join(name);
@@ -1328,4 +1396,67 @@ fn rect_json(rect: RECT) -> Value {
     "right": rect.right,
     "bottom": rect.bottom,
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn source_over_recovers_the_opaque_color() {
+    let background = (232.0, 232.0, 232.0);
+    let native = (219.0, 130.0, 98.0);
+    let source = source_over(native, background);
+
+    assert!((source.0 - 213.4).abs() < 0.5, "{source:?}");
+    assert!((source.1 - 86.3).abs() < 0.5, "{source:?}");
+    assert!((source.2 - 40.6).abs() < 0.5, "{source:?}");
+  }
+
+  #[test]
+  fn classify_alpha_distinguishes_the_three_cases() {
+    let background = (232.0, 232.0, 232.0);
+    let native = (219.0, 130.0, 98.0);
+    let opaque = source_over(native, background);
+    let double = (
+      0.7 * opaque.0 + 0.3 * native.0,
+      0.7 * opaque.1 + 0.3 * native.1,
+      0.7 * opaque.2 + 0.3 * native.2,
+    );
+
+    assert_eq!(classify_alpha(native, native, background), "preserved");
+    assert_eq!(classify_alpha(opaque, native, background), "opaque");
+    assert_eq!(classify_alpha(double, native, background), "double_alpha");
+    assert_eq!(
+      classify_alpha((0.0, 255.0, 0.0), native, background),
+      "other"
+    );
+  }
+
+  #[test]
+  fn distinct_count_clusters_near_colors() {
+    let colors = [
+      (10.0, 10.0, 10.0),
+      (12.0, 11.0, 9.0),
+      (200.0, 0.0, 0.0),
+      (201.0, 2.0, 1.0),
+    ];
+
+    assert_eq!(distinct_count(&colors, 25.0), 2);
+  }
+
+  #[test]
+  fn summarize_reports_percentiles() {
+    let summary = summarize(&[1.0, 2.0, 3.0, 4.0]);
+
+    assert_eq!(summary["count"], 4);
+    assert_eq!(summary["median"], 3.0);
+    assert_eq!(summary["max"], 4.0);
+    assert_eq!(summary["over_25ms"], 0);
+  }
+
+  #[test]
+  fn summarize_handles_empty_input() {
+    assert_eq!(summarize(&[])["count"], 0);
+  }
 }

@@ -1,10 +1,8 @@
 //! Timing and statistics utilities.
 
-use std::mem::size_of;
-
 use serde_json::{json, Value};
 use windows::Win32::{
-  Foundation::{FILETIME, HANDLE},
+  Foundation::FILETIME,
   System::{
     Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
     Threading::{GetCurrentProcess, GetProcessTimes},
@@ -69,16 +67,6 @@ pub fn cpu_seconds() -> f64 {
 /// Converts a `FILETIME` into 100 ns ticks.
 fn filetime_100ns(time: FILETIME) -> u64 {
   (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
-}
-
-/// Size of a `FILETIME` in bytes, kept for documentation of the API call.
-#[allow(dead_code)]
-const _FILETIME_SIZE: usize = size_of::<FILETIME>();
-
-/// Handle marker to keep the process handle import meaningful.
-#[allow(dead_code)]
-fn _process_marker() -> HANDLE {
-  HANDLE::default()
 }
 
 /// Summary of one metric series.
