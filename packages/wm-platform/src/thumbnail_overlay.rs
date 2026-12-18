@@ -107,6 +107,15 @@ impl ThumbnailOverlay {
   pub fn pump_messages(&self) {
     self.inner.pump_messages();
   }
+
+  /// Refresh period of the compositor that the overlay is composed by,
+  /// if it can be queried.
+  ///
+  /// Used to estimate missed refresh intervals in animation diagnostics.
+  #[must_use]
+  pub fn refresh_period(&self) -> Option<std::time::Duration> {
+    self.inner.refresh_period()
+  }
 }
 
 /// Blocks until the next composition frame of the desktop compositor.

@@ -38,6 +38,7 @@
 //! (e.g. the taskbar) while they animate.
 
 mod bezier;
+mod diagnostics;
 mod geometry;
 mod planner;
 mod timeline;
@@ -746,6 +747,7 @@ impl Animations {
       sequence,
       handle,
       group: self.sync_pass,
+      requested_at: (self.now)(),
       start,
       target: plan.target.clone(),
     }));

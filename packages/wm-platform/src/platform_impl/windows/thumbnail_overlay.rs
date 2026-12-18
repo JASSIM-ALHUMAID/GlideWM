@@ -13,12 +13,14 @@ use windows::{
   Win32::{
     Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Dwm::{
-      DwmFlush, DwmRegisterThumbnail, DwmUnregisterThumbnail,
-      DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES,
-      DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
+      DwmFlush, DwmGetCompositionTimingInfo, DwmRegisterThumbnail,
+      DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+      DWM_THUMBNAIL_PROPERTIES, DWM_TIMING_INFO, DWM_TNP_OPACITY,
+      DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE,
       DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
     },
     System::LibraryLoader::GetModuleHandleW,
+    System::Performance::QueryPerformanceFrequency,
     UI::WindowsAndMessaging::{
       CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
       GetSystemMetrics, GetTopWindow, GetWindow, GetWindowRect,
@@ -209,6 +211,37 @@ impl ThumbnailOverlay {
         DispatchMessageW(&raw const msg);
       }
     }
+  }
+
+  /// Implements
+  /// [`ThumbnailOverlay::refresh_period`](crate::ThumbnailOverlay::refresh_period).
+  pub(crate) fn refresh_period(&self) -> Option<std::time::Duration> {
+    let mut info = DWM_TIMING_INFO {
+      cbSize: u32::try_from(std::mem::size_of::<DWM_TIMING_INFO>()).ok()?,
+      ..Default::default()
+    };
+
+    // SAFETY: `info` is a valid, fully initialized struct that outlives
+    // the call, and `self.handle` is a valid window owned by this thread.
+    unsafe { DwmGetCompositionTimingInfo(self.handle, &raw mut info) }.ok()?;
+
+    if info.qpcRefreshPeriod == 0 {
+      return None;
+    }
+
+    let mut frequency = 0i64;
+
+    // SAFETY: `frequency` is a valid, writable pointer.
+    unsafe { QueryPerformanceFrequency(&raw mut frequency) }.ok()?;
+
+    (frequency > 0).then(|| {
+      // The refresh period is converted from QPC units, where a loss of
+      // precision below a nanosecond doesn't matter.
+      #[allow(clippy::cast_precision_loss)]
+      let seconds = info.qpcRefreshPeriod as f64 / frequency as f64;
+
+      std::time::Duration::from_secs_f64(seconds)
+    })
   }
 }
 

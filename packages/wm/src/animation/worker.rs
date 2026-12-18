@@ -71,6 +71,7 @@ use uuid::Uuid;
 use wm_platform::{Rect, ThumbnailFrame, WindowId};
 
 use super::{
+  diagnostics::{BackendDiagnostics, Diagnostics, EndReason},
   geometry::clip_thumbnail,
   planner::Target,
   timeline::{Frame, Tween},
@@ -143,6 +144,9 @@ pub struct BeginRequest {
 
   /// Group of the animation. The tweens of a group start together.
   pub group: u64,
+
+  /// When the main thread created the request, for diagnostics.
+  pub requested_at: Instant,
 
   pub start: StartFrame,
   pub target: Target,
@@ -224,6 +228,14 @@ pub trait ThumbnailBackend {
 
   /// Adapts to a change of the monitor setup.
   fn sync_displays(&mut self);
+
+  /// Counters for timing diagnostics.
+  ///
+  /// Backends that don't report anything use the default, which leaves
+  /// the diagnostics to the worker's own measurements.
+  fn diagnostics(&self) -> BackendDiagnostics {
+    BackendDiagnostics::default()
+  }
 }
 
 /// Phase of an animation that the worker is drawing.
@@ -308,6 +320,9 @@ pub struct Worker<B: ThumbnailBackend> {
   backend: B,
   animations: Vec<Animation<B::Id>>,
 
+  /// Timing diagnostics, disabled unless enabled in the environment.
+  diagnostics: Diagnostics,
+
   /// Number of composition frames that were completed.
   frame: u64,
 
@@ -332,6 +347,7 @@ impl<B: ThumbnailBackend> Worker<B> {
     Self {
       backend,
       animations: Vec::new(),
+      diagnostics: Diagnostics::from_env(),
       frame: 0,
       registrations: 0,
       needs_restack: false,
@@ -367,17 +383,39 @@ impl<B: ThumbnailBackend> Worker<B> {
     emit: &mut impl FnMut(AnimationUpdate),
   ) {
     match command {
-      WorkerCommand::Begin(request) => self.begin(request, now, emit),
+      WorkerCommand::Begin(request) => {
+        // A new animation for a window replaces the one in flight.
+        if let Some(group) = self.group_of(request.window_id) {
+          self.remove(request.window_id);
+          self.diagnostics.ended(group, now, EndReason::Replaced);
+        }
+
+        self.diagnostics.begin(
+          request.group,
+          Some(request.requested_at),
+          now,
+        );
+
+        self.begin(request, now, emit);
+      }
       WorkerCommand::Release {
         window_id,
         sequence,
       } => {
+        let mut group = None;
+
         if let Some(animation) = self.find(window_id, sequence) {
           if let Phase::Covering { start, .. } = &animation.phase {
             animation.phase = Phase::Ready {
               start: start.clone(),
             };
           }
+
+          group = Some(animation.group);
+        }
+
+        if let Some(group) = group {
+          self.diagnostics.released(group, now);
         }
       }
       WorkerCommand::Retarget {
@@ -386,6 +424,8 @@ impl<B: ThumbnailBackend> Worker<B> {
         target,
         window_rect,
       } => {
+        let mut group = None;
+
         if let Some(animation) = self.find(window_id, sequence) {
           match &mut animation.phase {
             Phase::Running { tween } => {
@@ -399,6 +439,11 @@ impl<B: ThumbnailBackend> Worker<B> {
           // Animations whose tween hasn't started pick up the new target
           // once it starts.
           animation.target = target;
+          group = Some(animation.group);
+        }
+
+        if let Some(group) = group {
+          self.diagnostics.retargeted(group);
         }
       }
       WorkerCommand::Revealed {
@@ -411,9 +456,23 @@ impl<B: ThumbnailBackend> Worker<B> {
           }
         }
       }
-      WorkerCommand::Cancel { window_id } => self.remove(window_id),
+      WorkerCommand::Cancel { window_id } => {
+        if let Some(group) = self.group_of(window_id) {
+          self.remove(window_id);
+          self.diagnostics.ended(group, now, EndReason::Cancelled);
+        }
+      }
       WorkerCommand::DisplaysChanged => self.backend.sync_displays(),
     }
+  }
+
+  /// Group of the animation in flight for a window, if any.
+  fn group_of(&self, window_id: Uuid) -> Option<u64> {
+    self
+      .animations
+      .iter()
+      .find(|animation| animation.window_id == window_id)
+      .map(|animation| animation.group)
   }
 
   /// Draws the current frame of every animation, and reports animations
@@ -423,18 +482,21 @@ impl<B: ThumbnailBackend> Worker<B> {
     now: Instant,
     emit: &mut impl FnMut(AnimationUpdate),
   ) {
+    let started = Instant::now();
+
     self.start_ready_groups(now);
 
     let mut index = 0;
 
     while index < self.animations.len() {
-      if let Some(update) = self.advance(index, now, emit) {
+      if let Some((update, reason)) = self.advance(index, now, emit) {
         let animation = self.animations.remove(index);
 
         if let Some(thumbnail) = animation.thumbnail {
           self.backend.unregister(thumbnail);
         }
 
+        self.diagnostics.ended(animation.group, now, reason);
         emit(update);
       } else {
         index += 1;
@@ -442,7 +504,11 @@ impl<B: ThumbnailBackend> Worker<B> {
     }
 
     if self.needs_restack {
-      self.restack(emit);
+      let restack_started = Instant::now();
+      let reregistered = self.restack(now, emit);
+      self
+        .diagnostics
+        .restacked(restack_started.elapsed(), reregistered);
     }
 
     if self.is_idle() {
@@ -457,6 +523,8 @@ impl<B: ThumbnailBackend> Worker<B> {
     } else {
       self.idle_since = None;
     }
+
+    self.diagnostics.tick_finished(started.elapsed());
   }
 
   /// Registers the thumbnails again where they're stacked differently
@@ -467,7 +535,13 @@ impl<B: ThumbnailBackend> Worker<B> {
   /// above the lowest misplaced thumbnail is registered again to keep the
   /// order of the rest. Animations whose thumbnail can't be registered
   /// again are aborted.
-  fn restack(&mut self, emit: &mut impl FnMut(AnimationUpdate)) {
+  ///
+  /// Returns how many thumbnails were registered again.
+  fn restack(
+    &mut self,
+    now: Instant,
+    emit: &mut impl FnMut(AnimationUpdate),
+  ) -> u32 {
     self.needs_restack = false;
 
     let thumbnail_count = self
@@ -477,7 +551,7 @@ impl<B: ThumbnailBackend> Worker<B> {
       .count();
 
     if thumbnail_count < 2 {
-      return;
+      return 0;
     }
 
     let z_order = self.backend.z_order();
@@ -519,13 +593,16 @@ impl<B: ThumbnailBackend> Worker<B> {
       .zip(&desired)
       .position(|(current, desired)| current != desired)
     else {
-      return;
+      return 0;
     };
 
     let mut failed = Vec::new();
+    let mut reregistered = 0;
 
     for &index in &desired[first_misplaced..] {
-      if !self.reregister(index) {
+      if self.reregister(index) {
+        reregistered += 1;
+      } else {
         failed.push(index);
       }
     }
@@ -536,11 +613,19 @@ impl<B: ThumbnailBackend> Worker<B> {
     for index in failed {
       let animation = self.animations.remove(index);
 
+      self.diagnostics.ended(
+        animation.group,
+        now,
+        EndReason::Aborted("restack"),
+      );
+
       emit(AnimationUpdate::Aborted {
         window_id: animation.window_id,
         sequence: animation.sequence,
       });
     }
+
+    reregistered
   }
 
   /// Registers the thumbnail of the animation at `index` again, on top of
@@ -614,6 +699,8 @@ impl<B: ThumbnailBackend> Worker<B> {
           ),
         };
 
+        self.diagnostics.tween_started(animation.group, now);
+
         // The main thread positioned the window (and set its z-order)
         // before the animation was released, so this is when the windows'
         // stacking is settled.
@@ -624,17 +711,33 @@ impl<B: ThumbnailBackend> Worker<B> {
 
   /// Blocks until the next composition frame.
   pub fn end_frame(&mut self) {
+    let started = Instant::now();
+
     self.backend.end_frame();
+
+    let now = Instant::now();
+    let backend = self.backend.diagnostics();
+
+    self.diagnostics.frame(
+      now,
+      now.saturating_duration_since(started),
+      &backend,
+    );
+
     self.frame += 1;
   }
 
   /// Removes all animations and their thumbnails, and releases the
   /// backend's resources.
-  pub fn clear(&mut self) {
+  ///
+  /// The removed animations end with `reason` in the diagnostics.
+  pub fn clear(&mut self, now: Instant, reason: EndReason) {
     for animation in self.animations.drain(..) {
       if let Some(thumbnail) = animation.thumbnail {
         self.backend.unregister(thumbnail);
       }
+
+      self.diagnostics.ended(animation.group, now, reason);
     }
 
     self.backend.release_resources();
@@ -648,6 +751,8 @@ impl<B: ThumbnailBackend> Worker<B> {
   /// the final state of the windows. The reports are emitted before the
   /// backend is touched, since that's what may have failed.
   pub fn abort_all(&mut self, emit: &mut impl FnMut(AnimationUpdate)) {
+    let now = Instant::now();
+
     for animation in &self.animations {
       emit(AnimationUpdate::Aborted {
         window_id: animation.window_id,
@@ -655,7 +760,7 @@ impl<B: ThumbnailBackend> Worker<B> {
       });
     }
 
-    self.clear();
+    self.clear(now, EndReason::Aborted("worker_failed"));
   }
 
   fn find(
@@ -693,7 +798,8 @@ impl<B: ThumbnailBackend> Worker<B> {
     now: Instant,
     emit: &mut impl FnMut(AnimationUpdate),
   ) {
-    self.remove(request.window_id);
+    let group = request.group;
+
     self.has_resources = true;
 
     // The grace period starts when the last animation ends, not before it
@@ -714,26 +820,55 @@ impl<B: ThumbnailBackend> Worker<B> {
         let Some(current) = self.backend.window_frame(request.handle)
         else {
           emit(aborted);
+          self.diagnostics.ended(
+            group,
+            now,
+            EndReason::Aborted("window_gone"),
+          );
           return;
         };
+
+        let resources_before = self.backend.diagnostics();
+        let registering = Instant::now();
 
         let thumbnail = match self.backend.register(request.handle) {
           Ok(thumbnail) => thumbnail,
           Err(err) => {
             tracing::warn!("Failed to register window thumbnail: {err}");
             emit(aborted);
+            self.diagnostics.ended(
+              group,
+              now,
+              EndReason::Aborted("register_failed"),
+            );
             return;
           }
         };
 
+        let resources_after = self.backend.diagnostics();
+        self.diagnostics.thumbnail_registered(
+          group,
+          registering.elapsed(),
+          resources_after.resource_creations
+            > resources_before.resource_creations,
+        );
+
         let start = Frame::opaque(current);
 
         match self.draw(request.handle, thumbnail, &start, None) {
-          Ok(drawn) => last_drawn = Some(drawn),
+          Ok(drawn) => {
+            last_drawn = Some(drawn);
+            self.diagnostics.cover_drawn(group, Instant::now());
+          }
           Err(err) => {
             tracing::warn!("Failed to draw window thumbnail: {err}");
             self.backend.unregister(thumbnail);
             emit(aborted);
+            self.diagnostics.ended(
+              group,
+              now,
+              EndReason::Aborted("draw_failed"),
+            );
             return;
           }
         }
@@ -786,19 +921,20 @@ impl<B: ThumbnailBackend> Worker<B> {
 
   /// Advances the animation at `index` to the given time.
   ///
-  /// Returns the final update of the animation if it's over, in which
-  /// case the caller removes it.
+  /// Returns the final update of the animation if it's over, along with
+  /// why it ended, in which case the caller removes it.
   fn advance(
     &mut self,
     index: usize,
     now: Instant,
     emit: &mut impl FnMut(AnimationUpdate),
-  ) -> Option<AnimationUpdate> {
+  ) -> Option<(AnimationUpdate, EndReason)> {
     let frame = self.frame;
     let animation = &mut self.animations[index];
 
     let window_id = animation.window_id;
     let sequence = animation.sequence;
+    let group = animation.group;
     let aborted = AnimationUpdate::Aborted {
       window_id,
       sequence,
@@ -817,11 +953,13 @@ impl<B: ThumbnailBackend> Worker<B> {
             window_id,
             sequence,
           });
+          self.diagnostics.covered(group, now);
         }
 
         if now.saturating_duration_since(*since) > RELEASE_TIMEOUT {
           tracing::warn!("Covered window was not released in time.");
-          return Some(aborted);
+          self.diagnostics.timeout(group, "release");
+          return Some((aborted, EndReason::Aborted("release_timeout")));
         }
 
         None
@@ -853,10 +991,12 @@ impl<B: ThumbnailBackend> Worker<B> {
 
         *last_frame = current_frame;
 
-        let is_timed_out =
-          now.saturating_duration_since(*since) >= SETTLE_TIMEOUT;
+        let elapsed = now.saturating_duration_since(*since);
 
-        if !is_at_target && *stable_frames < SETTLE_STABLE_FRAMES {
+        let is_timed_out = elapsed >= SETTLE_TIMEOUT;
+        let timed_out = !is_at_target && *stable_frames < SETTLE_STABLE_FRAMES;
+
+        if timed_out {
           if !is_timed_out {
             return None;
           }
@@ -868,14 +1008,18 @@ impl<B: ThumbnailBackend> Worker<B> {
 
         let from = from.clone();
 
+        self.diagnostics.settled(group, elapsed, timed_out);
         self.show_settled(index, from)
       }
       Phase::Ready { .. } => None,
-      Phase::Running { .. } => self.draw_running(index, now, emit),
+      Phase::Running { .. } => self
+        .draw_running(index, now, emit)
+        .map(|update| (update, EndReason::Finished)),
       Phase::AwaitingReveal { since } => {
         if now.saturating_duration_since(*since) > REVEAL_TIMEOUT {
           tracing::warn!("Window was not revealed in time.");
-          return Some(aborted);
+          self.diagnostics.timeout(group, "reveal");
+          return Some((aborted, EndReason::Aborted("reveal_timeout")));
         }
 
         None
@@ -884,19 +1028,23 @@ impl<B: ThumbnailBackend> Worker<B> {
         // The window may be uncloaked without being composed yet. The
         // thumbnail is kept until the next frame completes, so that the
         // swap from the thumbnail to the window is seamless.
-        if !self.backend.is_cloaked(animation.handle)
-          || now.saturating_duration_since(*since) > UNCLOAK_TIMEOUT
-        {
+        if !self.backend.is_cloaked(animation.handle) {
+          animation.phase = Phase::Draining { frame };
+        } else if now.saturating_duration_since(*since) > UNCLOAK_TIMEOUT {
+          self.diagnostics.timeout(group, "uncloak");
           animation.phase = Phase::Draining { frame };
         }
 
         None
       }
       Phase::Draining { frame: drain_frame } => (frame > *drain_frame)
-        .then_some(AnimationUpdate::Removed {
-          window_id,
-          sequence,
-        }),
+        .then_some((
+          AnimationUpdate::Removed {
+            window_id,
+            sequence,
+          },
+          EndReason::Finished,
+        )),
     }
   }
 
@@ -909,23 +1057,35 @@ impl<B: ThumbnailBackend> Worker<B> {
     &mut self,
     index: usize,
     from: Frame,
-  ) -> Option<AnimationUpdate> {
+  ) -> Option<(AnimationUpdate, EndReason)> {
     let animation = &self.animations[index];
     let handle = animation.handle;
     let clip = animation.target.clip.clone();
+    let group = animation.group;
 
     let aborted = AnimationUpdate::Aborted {
       window_id: animation.window_id,
       sequence: animation.sequence,
     };
 
+    let resources_before = self.backend.diagnostics();
+    let registering = Instant::now();
+
     let thumbnail = match self.backend.register(handle) {
       Ok(thumbnail) => thumbnail,
       Err(err) => {
         tracing::warn!("Failed to register window thumbnail: {err}");
-        return Some(aborted);
+        return Some((aborted, EndReason::Aborted("register_failed")));
       }
     };
+
+    let resources_after = self.backend.diagnostics();
+    self.diagnostics.thumbnail_registered(
+      group,
+      registering.elapsed(),
+      resources_after.resource_creations
+        > resources_before.resource_creations,
+    );
 
     self.registrations += 1;
     self.needs_restack = true;
@@ -944,7 +1104,7 @@ impl<B: ThumbnailBackend> Worker<B> {
       }
       Err(err) => {
         tracing::warn!("Failed to draw window thumbnail: {err}");
-        Some(aborted)
+        Some((aborted, EndReason::Aborted("draw_failed")))
       }
     }
   }
@@ -971,12 +1131,24 @@ impl<B: ThumbnailBackend> Worker<B> {
     let is_finished = tween.is_finished(now);
     let window_id = animation.window_id;
     let sequence = animation.sequence;
+    let group = animation.group;
     let end_visible = animation.target.end_visible;
     let clip = animation.target.clip.clone();
     let handle = animation.handle;
 
     match self.draw(handle, thumbnail, &frame, clip.as_ref()) {
-      Ok(drawn) => self.animations[index].last_drawn = Some(drawn),
+      Ok(drawn) => {
+        let moved = self.animations[index]
+          .last_drawn
+          .as_ref()
+          .is_some_and(|last| *last != drawn);
+
+        self.animations[index].last_drawn = Some(drawn);
+
+        if moved {
+          self.diagnostics.moved(group, now);
+        }
+      }
       Err(err) => {
         tracing::warn!("Failed to draw window thumbnail: {err}");
 
@@ -990,6 +1162,8 @@ impl<B: ThumbnailBackend> Worker<B> {
     if !is_finished {
       return None;
     }
+
+    self.diagnostics.tween_finished(group, now);
 
     if !end_visible {
       return Some(AnimationUpdate::Removed {
@@ -1115,7 +1289,7 @@ fn run<B: ThumbnailBackend>(
   }));
 
   match result {
-    Ok(()) => worker.clear(),
+    Ok(()) => worker.clear(Instant::now(), EndReason::Cancelled),
     Err(payload) => {
       tracing::error!(
         "Animation worker panicked; animations are disabled: {}",
@@ -1207,7 +1381,7 @@ mod dwm {
     ThumbnailFrame, ThumbnailId, ThumbnailOverlay, WindowId,
   };
 
-  use super::ThumbnailBackend;
+  use super::{BackendDiagnostics, ThumbnailBackend};
 
   /// How long a frame is waited for when the compositor can't be waited
   /// on (about one frame at 60 Hz).
@@ -1219,9 +1393,12 @@ mod dwm {
   pub struct DwmBackend {
     overlay: Option<ThumbnailOverlay>,
 
-    /// Number of consecutive frames that the compositor couldn't be
-    /// waited on. Only the first one of a streak is logged.
+    /// Number of frames where the compositor couldn't be waited on.
+    /// Only the first one of a streak is logged.
     flush_failures: u32,
+
+    /// Number of times the overlay was created, for diagnostics.
+    resource_creations: u64,
   }
 
   impl ThumbnailBackend for DwmBackend {
@@ -1231,9 +1408,11 @@ mod dwm {
       &mut self,
       handle: WindowId,
     ) -> anyhow::Result<ThumbnailId> {
-      let overlay = match &mut self.overlay {
-        Some(overlay) => overlay,
-        None => self.overlay.insert(ThumbnailOverlay::new()?),
+      let overlay = if let Some(overlay) = self.overlay.as_mut() {
+        overlay
+      } else {
+        self.resource_creations += 1;
+        self.overlay.insert(ThumbnailOverlay::new()?)
       };
 
       Ok(overlay.register(handle.0)?)
@@ -1304,6 +1483,17 @@ mod dwm {
         if let Err(err) = overlay.sync_bounds() {
           tracing::warn!("Failed to resize thumbnail overlay: {err}");
         }
+      }
+    }
+
+    fn diagnostics(&self) -> BackendDiagnostics {
+      BackendDiagnostics {
+        resource_creations: self.resource_creations,
+        flush_failures: u64::from(self.flush_failures),
+        refresh_period: self
+          .overlay
+          .as_ref()
+          .and_then(ThumbnailOverlay::refresh_period),
       }
     }
   }
@@ -1417,6 +1607,7 @@ mod tests {
       sequence: 1,
       handle: HANDLE,
       group: 1,
+      requested_at: Instant::now(),
       start,
       target,
     })
@@ -1684,6 +1875,7 @@ mod tests {
       sequence: 1,
       handle: entering_handle,
       group: 1,
+      requested_at: Instant::now(),
       start: StartFrame::Hidden {
         from: Frame::opaque(rect(1000)),
         settle: rect(300),
@@ -1797,6 +1989,7 @@ mod tests {
         sequence: 1,
         handle,
         group: 1,
+        requested_at: Instant::now(),
         start: StartFrame::Cover,
         target: target(500, true),
       }));
@@ -1853,6 +2046,7 @@ mod tests {
       sequence: 1,
       handle: other_handle,
       group: 1,
+      requested_at: Instant::now(),
       start: StartFrame::Cover,
       target: target(500, true),
     }));
@@ -1928,6 +2122,7 @@ mod tests {
       sequence: 1,
       handle: HANDLE,
       group: 1,
+      requested_at: Instant::now(),
       start: StartFrame::Hidden {
         from: Frame::opaque(rect(2000)),
         settle: rect(300),
@@ -2152,5 +2347,45 @@ mod tests {
         sequence: 1
       }]
     );
+  }
+
+  #[test]
+  fn reports_diagnostics_for_a_finished_animation() {
+    let (tx, rx) = mpsc::sync_channel(8);
+    let mut harness = Harness::new();
+    harness.worker.diagnostics = Diagnostics::collecting(tx);
+
+    let id = Uuid::new_v4();
+    harness.send(begin(id, StartFrame::Cover, target(500, true)));
+    harness.frame(0);
+    harness.frame(16);
+    harness.send(WorkerCommand::Release {
+      window_id: id,
+      sequence: 1,
+    });
+    harness.frame(0);
+    harness.frame(50);
+    harness.frame(50);
+    harness.send(WorkerCommand::Revealed {
+      window_id: id,
+      sequence: 1,
+    });
+    harness.frame(16);
+    harness.frame(16);
+    harness.frame(16);
+
+    let summary = rx.try_recv().expect("summary of the finished group");
+    let text = summary.format();
+
+    assert!(text.contains("group=1 windows=1 overlay=reused"));
+    assert!(text.contains("cover_ack="));
+    assert!(text.contains("release_latency="));
+    assert!(!text.contains("tween_start=-"));
+    assert!(!text.contains("finish=-"));
+    assert!(!text.contains("removed=-"));
+    assert!(!text.contains("ticks=0 "));
+
+    // The group is only summarized once.
+    assert!(rx.try_recv().is_err());
   }
 }
