@@ -484,8 +484,6 @@ impl<B: ThumbnailBackend> Worker<B> {
   ) {
     let started = Instant::now();
 
-    self.start_ready_groups(now);
-
     let mut index = 0;
 
     while index < self.animations.len() {
@@ -502,6 +500,11 @@ impl<B: ThumbnailBackend> Worker<B> {
         index += 1;
       }
     }
+
+    // Started after advancing, so an animation that became ready during
+    // this tick starts its tween in the same tick instead of waiting for
+    // the next one.
+    self.start_ready_groups(now);
 
     if self.needs_restack {
       let restack_started = Instant::now();
@@ -2347,6 +2350,34 @@ mod tests {
         sequence: 1
       }]
     );
+  }
+
+  #[test]
+  fn starts_a_settled_group_in_the_same_tick() {
+    let id = Uuid::new_v4();
+    let mut harness = Harness::new();
+
+    harness.send(begin(
+      id,
+      StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(0),
+      },
+      target(500, true),
+    ));
+
+    // The window is already at its target, so the first tick settles it
+    // and must start its tween right away.
+    harness.frame(16);
+
+    let animation = harness
+      .worker
+      .animations
+      .iter()
+      .find(|animation| animation.window_id == id)
+      .expect("animation is still in flight");
+
+    assert!(matches!(animation.phase, Phase::Running { .. }));
   }
 
   #[test]
