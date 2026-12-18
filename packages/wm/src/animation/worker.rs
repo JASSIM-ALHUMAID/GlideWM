@@ -32,7 +32,12 @@
 //! Animations that are begun in the same sync pass form a group (e.g. the
 //! windows of a workspace switch, or the windows reflowing around a new
 //! window). The tweens of a group start together once every animation of
-//! the group is ready, so that the windows move in unison.
+//! the group is ready, so that the windows move in unison. If a window is
+//! delayed (e.g. an incoming window whose application is slow to process
+//! its move), the ready windows start after a short synchronization
+//! budget instead of waiting for it, and the delayed window joins the
+//! remaining timeline of the group when it's ready (see
+//! [`Worker::start_group`]).
 //!
 //! Every wait has a timeout. When an animation can't continue (e.g. a
 //! thumbnail can't be registered), `Aborted` is reported and the main
@@ -61,7 +66,7 @@
 use std::{
   any::Any,
   cmp::Reverse,
-  collections::{HashMap, HashSet},
+  collections::{HashMap, HashSet, VecDeque},
   panic::{self, AssertUnwindSafe},
   sync::mpsc,
   time::{Duration, Instant},
@@ -74,7 +79,7 @@ use super::{
   diagnostics::{BackendDiagnostics, Diagnostics, EndReason},
   geometry::clip_thumbnail,
   planner::Target,
-  timeline::{Frame, Tween},
+  timeline::{Frame, Timing, Tween},
   AnimationUpdate,
 };
 
@@ -116,6 +121,20 @@ const SETTLE_TOLERANCE_PX: i32 = 2;
 /// position (e.g. an application that enforces a minimum size or snaps
 /// its size to a grid).
 const SETTLE_STABLE_FRAMES: u32 = 3;
+
+/// Refresh intervals that a group waits for delayed windows before its
+/// ready windows start anyway.
+const DEFAULT_SYNC_BUDGET_REFRESHES: u32 = 3;
+
+/// Environment variable that overrides the synchronization budget, in
+/// refresh intervals. `0` keeps the previous behavior of waiting for
+/// every window.
+#[cfg_attr(test, allow(dead_code))]
+const SYNC_BUDGET_VAR: &str = "GLIDEWM_ANIMATION_SYNC_BUDGET";
+
+/// Number of recent frame intervals that the refresh period is estimated
+/// from.
+const REFRESH_SAMPLES: usize = 8;
 
 /// How an animation starts.
 #[derive(Clone, Debug)]
@@ -294,6 +313,13 @@ enum Phase {
   Draining { frame: u64 },
 }
 
+/// Timeline shared by the tweens of a started group.
+#[derive(Clone, Copy, Debug)]
+struct GroupTimeline {
+  /// When the last tween of the group ends.
+  ends_at: Instant,
+}
+
 /// An animation that the worker is drawing.
 #[derive(Debug)]
 struct Animation<Id> {
@@ -339,6 +365,26 @@ pub struct Worker<B: ThumbnailBackend> {
 
   /// When the worker became idle, while it's idle.
   idle_since: Option<Instant>,
+
+  /// Recent frame intervals, of which the shortest estimates the refresh
+  /// period of the display.
+  refresh_samples: VecDeque<Duration>,
+
+  /// Shortest recent frame interval, i.e. the estimated refresh period.
+  refresh_estimate: Option<Duration>,
+
+  /// Refresh intervals that a group may stay blocked before its ready
+  /// windows start anyway. `0` waits for every window.
+  sync_budget_refreshes: u32,
+
+  /// When each blocked group first had a ready window.
+  sync_wait_since: HashMap<u64, Instant>,
+
+  /// Timeline of each group whose tween has started.
+  started_groups: HashMap<u64, GroupTimeline>,
+
+  /// When the previous frame completed, to measure frame intervals.
+  last_frame_end: Option<Instant>,
 }
 
 impl<B: ThumbnailBackend> Worker<B> {
@@ -353,6 +399,12 @@ impl<B: ThumbnailBackend> Worker<B> {
       needs_restack: false,
       has_resources: false,
       idle_since: None,
+      refresh_samples: VecDeque::with_capacity(REFRESH_SAMPLES),
+      refresh_estimate: None,
+      sync_budget_refreshes: sync_budget_refreshes_from_env(),
+      sync_wait_since: HashMap::new(),
+      started_groups: HashMap::new(),
+      last_frame_end: None,
     }
   }
 
@@ -462,7 +514,13 @@ impl<B: ThumbnailBackend> Worker<B> {
           self.diagnostics.ended(group, now, EndReason::Cancelled);
         }
       }
-      WorkerCommand::DisplaysChanged => self.backend.sync_displays(),
+      WorkerCommand::DisplaysChanged => {
+        // The refresh period can change with the monitor setup.
+        self.refresh_samples.clear();
+        self.refresh_estimate = None;
+
+        self.backend.sync_displays();
+      }
     }
   }
 
@@ -485,6 +543,7 @@ impl<B: ThumbnailBackend> Worker<B> {
     let started = Instant::now();
 
     let mut index = 0;
+    let mut removed = false;
 
     while index < self.animations.len() {
       if let Some((update, reason)) = self.advance(index, now, emit) {
@@ -496,9 +555,14 @@ impl<B: ThumbnailBackend> Worker<B> {
 
         self.diagnostics.ended(animation.group, now, reason);
         emit(update);
+        removed = true;
       } else {
         index += 1;
       }
+    }
+
+    if removed {
+      self.prune_groups();
     }
 
     // Started after advancing, so an animation that became ready during
@@ -667,7 +731,13 @@ impl<B: ThumbnailBackend> Worker<B> {
     true
   }
 
-  /// Starts the tweens of the groups whose animations are all ready.
+  /// Starts the tweens of the groups whose animations are ready.
+  ///
+  /// A group normally waits until every animation in it is ready, so that
+  /// its windows move in unison. If a window is delayed (e.g. an incoming
+  /// window that hasn't settled yet), the ready windows start once the
+  /// synchronization budget ran out, and the delayed windows join the
+  /// group's timeline when they're ready (see [`Worker::start_group`]).
   fn start_ready_groups(&mut self, now: Instant) {
     let pending_groups = self
       .animations
@@ -681,35 +751,140 @@ impl<B: ThumbnailBackend> Worker<B> {
       .map(|animation| animation.group)
       .collect::<HashSet<_>>();
 
-    for animation in &mut self.animations {
-      if pending_groups.contains(&animation.group) {
+    // Groups to start in this tick, with whether they start while a window
+    // of the group is still delayed.
+    let mut groups_to_start = Vec::new();
+
+    for animation in &self.animations {
+      if !matches!(animation.phase, Phase::Ready { .. }) {
         continue;
       }
 
-      if let Phase::Ready { start } = &animation.phase {
-        tracing::debug!(
-          "Starting window animation (id={}, group={}).",
-          animation.window_id,
-          animation.group
-        );
+      let group = animation.group;
 
-        animation.phase = Phase::Running {
-          tween: Tween::new(
-            start.clone(),
-            animation.target.to.clone(),
-            now,
-            animation.target.timing,
-          ),
-        };
+      if groups_to_start
+        .iter()
+        .any(|(started, _)| *started == group)
+      {
+        continue;
+      }
 
-        self.diagnostics.tween_started(animation.group, now);
+      let is_blocked = pending_groups.contains(&group)
+        && !self.started_groups.contains_key(&group);
 
-        // The main thread positioned the window (and set its z-order)
-        // before the animation was released, so this is when the windows'
-        // stacking is settled.
-        self.needs_restack = true;
+      if !is_blocked {
+        groups_to_start.push((group, false));
+        continue;
+      }
+
+      // The budget is measured from the first tick where the group had a
+      // ready window but was still blocked.
+      let since = *self.sync_wait_since.entry(group).or_insert(now);
+
+      let is_budget_exceeded = self.sync_budget().is_some_and(|budget| {
+        now.saturating_duration_since(since) >= budget
+      });
+
+      if is_budget_exceeded {
+        groups_to_start.push((group, true));
       }
     }
+
+    for (group, is_budget_exceeded) in groups_to_start {
+      self.start_group(group, now, is_budget_exceeded);
+    }
+  }
+
+  /// Starts the ready animations of a group under its shared timeline.
+  ///
+  /// The first window to start sets the timeline: every tween of the
+  /// group ends together at its end. Windows that become ready later get
+  /// what's left of the timeline, so they never pop in or animate
+  /// independently of the group. A window that's ready after the timeline
+  /// ended keeps its own timing, since it can't join a timeline that's
+  /// over.
+  fn start_group(&mut self, group: u64, now: Instant, is_budget_exceeded: bool) {
+    if is_budget_exceeded {
+      self.diagnostics.timeout(group, "sync_budget");
+    }
+
+    let ends_at = if let Some(timeline) = self.started_groups.get(&group) {
+      timeline.ends_at
+    } else {
+      let longest = self
+        .animations
+        .iter()
+        .filter(|animation| {
+          animation.group == group
+            && matches!(animation.phase, Phase::Ready { .. })
+        })
+        .map(|animation| animation.target.timing.duration)
+        .max()
+        .unwrap_or_default();
+
+      let ends_at = now + longest;
+
+      self.started_groups.insert(group, GroupTimeline { ends_at });
+
+      ends_at
+    };
+
+    for animation in &mut self.animations {
+      if animation.group != group {
+        continue;
+      }
+
+      let Phase::Ready { start } = &animation.phase else {
+        continue;
+      };
+
+      let start = start.clone();
+      let timing = joined_timing(ends_at, animation.target.timing, now);
+      let to = animation.target.to.clone();
+
+      tracing::debug!(
+        "Starting window animation (id={}, group={}).",
+        animation.window_id,
+        group
+      );
+
+      animation.phase = Phase::Running {
+        tween: Tween::new(start, to, now, timing),
+      };
+
+      self.diagnostics.tween_started(group, now);
+
+      // The main thread positioned the window (and set its z-order)
+      // before the animation was released, so this is when the windows'
+      // stacking is settled.
+      self.needs_restack = true;
+    }
+  }
+
+  /// Time that a group may wait for delayed windows before its ready
+  /// windows start anyway.
+  ///
+  /// `None` if bounded synchronization is disabled or the refresh period
+  /// isn't known yet (it's measured from the frames of the animation).
+  fn sync_budget(&self) -> Option<Duration> {
+    if self.sync_budget_refreshes == 0 {
+      return None;
+    }
+
+    let refresh = self.refresh_estimate?;
+
+    Some(refresh.saturating_mul(self.sync_budget_refreshes))
+  }
+
+  /// Drops the bookkeeping of groups that have no animations left.
+  fn prune_groups(&mut self) {
+    self
+      .started_groups
+      .retain(|group, _| self.animations.iter().any(|a| a.group == *group));
+
+    self
+      .sync_wait_since
+      .retain(|group, _| self.animations.iter().any(|a| a.group == *group));
   }
 
   /// Blocks until the next composition frame.
@@ -719,6 +894,24 @@ impl<B: ThumbnailBackend> Worker<B> {
     self.backend.end_frame();
 
     let now = Instant::now();
+
+    // The shortest recent interval is the refresh period: the compositor
+    // paces the worker, and no frame can complete faster than one refresh.
+    if let Some(last) = self.last_frame_end {
+      if self.refresh_samples.len() == REFRESH_SAMPLES {
+        self.refresh_samples.pop_front();
+      }
+
+      self
+        .refresh_samples
+        .push_back(now.saturating_duration_since(last));
+
+      self.refresh_estimate =
+        self.refresh_samples.iter().min().copied();
+    }
+
+    self.last_frame_end = Some(now);
+
     let backend = self.backend.diagnostics();
 
     self.diagnostics.frame(
@@ -742,6 +935,9 @@ impl<B: ThumbnailBackend> Worker<B> {
 
       self.diagnostics.ended(animation.group, now, reason);
     }
+
+    self.started_groups.clear();
+    self.sync_wait_since.clear();
 
     self.backend.release_resources();
     self.has_resources = false;
@@ -1240,6 +1436,45 @@ fn is_near(rect: &Rect, expected: &Rect) -> bool {
     && (rect.top - expected.top).abs() <= SETTLE_TOLERANCE_PX
     && (rect.right - expected.right).abs() <= SETTLE_TOLERANCE_PX
     && (rect.bottom - expected.bottom).abs() <= SETTLE_TOLERANCE_PX
+}
+
+/// Timing for a tween of a group that ends at `ends_at` and starts at
+/// `now`: the group's remaining time if it's shorter than the requested
+/// duration.
+fn joined_timing(ends_at: Instant, timing: Timing, now: Instant) -> Timing {
+  let remaining = ends_at.saturating_duration_since(now);
+
+  if remaining == Duration::ZERO || remaining >= timing.duration {
+    timing
+  } else {
+    Timing {
+      duration: remaining,
+      ..timing
+    }
+  }
+}
+
+/// Synchronization budget from its value, in refresh intervals.
+///
+/// Missing or invalid values use the default; `0` disables bounded
+/// synchronization.
+fn parse_sync_budget(value: Option<&str>) -> u32 {
+  value
+    .and_then(|value| value.trim().parse().ok())
+    .unwrap_or(DEFAULT_SYNC_BUDGET_REFRESHES)
+}
+
+/// Synchronization budget configured in the environment.
+#[cfg(not(test))]
+fn sync_budget_refreshes_from_env() -> u32 {
+  parse_sync_budget(std::env::var(SYNC_BUDGET_VAR).ok().as_deref())
+}
+
+/// Synchronization budget in tests, where it's set on the worker directly
+/// to keep tests independent of the environment.
+#[cfg(test)]
+fn sync_budget_refreshes_from_env() -> u32 {
+  DEFAULT_SYNC_BUDGET_REFRESHES
 }
 
 /// Spawns the animation worker thread, drawing with DWM thumbnails.
@@ -2350,6 +2585,187 @@ mod tests {
         sequence: 1
       }]
     );
+  }
+
+  /// Whether the animation of a window is running.
+  fn is_running(harness: &Harness, window_id: Uuid) -> bool {
+    harness.worker.animations.iter().any(|animation| {
+      animation.window_id == window_id
+        && matches!(animation.phase, Phase::Running { .. })
+    })
+  }
+
+  /// A target that takes long enough that a late window can join.
+  fn long_target(x: i32, end_visible: bool) -> Target {
+    Target {
+      to: Frame::opaque(rect(x)),
+      clip: None,
+      timing: Timing {
+        duration: Duration::from_millis(500),
+        curve: CubicBezier::new(0.0, 0.0, 1.0, 1.0),
+      },
+      end_visible,
+    }
+  }
+
+  /// Starts two animations in one group: one that's ready right away, and
+  /// one that never settles.
+  fn begin_ready_and_delayed(
+    harness: &mut Harness,
+  ) -> (Uuid, Uuid) {
+    let ready_id = Uuid::new_v4();
+    let delayed_id = Uuid::new_v4();
+    let delayed_handle = WindowId(7);
+
+    harness
+      .worker
+      .backend
+      .frames
+      .insert(delayed_handle, rect(300));
+
+    harness.send(begin(
+      ready_id,
+      StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(0),
+      },
+      long_target(500, true),
+    ));
+
+    harness.send(WorkerCommand::Begin(BeginRequest {
+      window_id: delayed_id,
+      sequence: 1,
+      handle: delayed_handle,
+      group: 1,
+      requested_at: Instant::now(),
+      start: StartFrame::Hidden {
+        from: Frame::opaque(rect(3000)),
+        settle: rect(9999),
+      },
+      target: long_target(600, true),
+    }));
+
+    (ready_id, delayed_id)
+  }
+
+  #[test]
+  fn parses_the_sync_budget() {
+    assert_eq!(parse_sync_budget(Some("2")), 2);
+    assert_eq!(parse_sync_budget(Some(" 3 ")), 3);
+    assert_eq!(parse_sync_budget(Some("0")), 0);
+    assert_eq!(
+      parse_sync_budget(Some("nope")),
+      DEFAULT_SYNC_BUDGET_REFRESHES
+    );
+    assert_eq!(parse_sync_budget(None), DEFAULT_SYNC_BUDGET_REFRESHES);
+  }
+
+  #[test]
+  fn starts_ready_windows_when_the_sync_budget_runs_out() {
+    let mut harness = Harness::new();
+    harness.worker.sync_budget_refreshes = 2;
+
+    let (ready_id, delayed_id) = begin_ready_and_delayed(&mut harness);
+
+    // The first frame measures the refresh period.
+    harness.frame(16);
+    assert!(!is_running(&harness, ready_id));
+
+    // Within the two-refresh budget the group still waits.
+    harness.frame(16);
+    assert!(!is_running(&harness, ready_id));
+
+    // The budget ran out: the ready window starts without the delayed one.
+    harness.frame(16);
+    assert!(is_running(&harness, ready_id));
+    assert!(!is_running(&harness, delayed_id));
+  }
+
+  #[test]
+  fn late_window_joins_the_group_timeline() {
+    let mut harness = Harness::new();
+    harness.worker.sync_budget_refreshes = 2;
+
+    let (ready_id, delayed_id) = begin_ready_and_delayed(&mut harness);
+
+    harness.frame(16);
+    harness.frame(16);
+    harness.frame(16);
+    assert!(is_running(&harness, ready_id));
+
+    let ends_at = harness.worker.started_groups[&1].ends_at;
+
+    // The delayed window settles by its timeout and joins the timeline
+    // instead of starting its own.
+    harness.frame(250);
+    assert!(is_running(&harness, delayed_id));
+    assert_eq!(harness.worker.started_groups[&1].ends_at, ends_at);
+
+    let delayed = harness
+      .worker
+      .animations
+      .iter()
+      .find(|animation| animation.window_id == delayed_id)
+      .expect("delayed animation is in flight");
+
+    let Phase::Running { tween } = &delayed.phase else {
+      panic!("delayed animation is running");
+    };
+
+    // It ends with the group, not after it.
+    assert!(tween.is_finished(ends_at));
+    assert!(!tween.is_finished(
+      ends_at.checked_sub(Duration::from_millis(1)).unwrap()
+    ));
+  }
+
+  #[test]
+  fn waits_for_every_window_without_a_sync_budget() {
+    let mut harness = Harness::new();
+    harness.worker.sync_budget_refreshes = 0;
+
+    let (ready_id, delayed_id) = begin_ready_and_delayed(&mut harness);
+
+    // The legacy behavior: the ready window waits for the never-settling
+    // one, however long that takes.
+    for _ in 0..10 {
+      harness.frame(16);
+    }
+
+    assert!(!is_running(&harness, ready_id));
+
+    // Only the settle timeout releases the group.
+    harness.frame(250);
+    assert!(is_running(&harness, ready_id));
+    assert!(is_running(&harness, delayed_id));
+  }
+
+  #[test]
+  fn drops_the_group_timeline_when_its_animations_end() {
+    let id = Uuid::new_v4();
+    let mut harness = Harness::new();
+
+    harness.send(begin(
+      id,
+      StartFrame::Hidden {
+        from: Frame::opaque(rect(2000)),
+        settle: rect(0),
+      },
+      target(500, true),
+    ));
+
+    harness.frame(16);
+    assert!(harness.worker.started_groups.contains_key(&1));
+
+    harness.frame(150);
+    harness.send(WorkerCommand::Revealed {
+      window_id: id,
+      sequence: 1,
+    });
+    harness.frame(16);
+    harness.frame(16);
+
+    assert!(harness.worker.started_groups.is_empty());
   }
 
   #[test]
