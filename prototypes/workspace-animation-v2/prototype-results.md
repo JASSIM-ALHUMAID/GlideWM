@@ -3,9 +3,8 @@
 **Branch** · `experiment/workspace-animation-v2`, based on `46743f2` (`dcomp-prototype`)
 **Probe** · [`prototypes/workspace-animation-v2`](.) · standalone Rust workspace
 **Date** · 19 December 2026
-**Status** · Executed on the baseline machine. A, B, C0 and the C2 simulation have
-results; C1 is implemented and unit-tested but its capture path is blocked by a
-locked session and is **not** validated end-to-end.
+**Status** · Executed on the baseline machine. All five scenarios have results;
+C1 was validated end-to-end after the session was unlocked.
 
 The measurements below come from the standalone probe. They are not first-motion
 claims from the installed WM: A emulates the worker's phases and tick order, and
@@ -29,8 +28,8 @@ no test build of GlideWM was run. The existing renderer remains the default.
 |---|---|---|
 | **A1** (scheduling only) | **Improvement, keep as candidate** | Starts exactly one refresh interval (≈16.7 ms) before A in every slow-window condition, including timeouts. |
 | **B** (two live thumbnail hosts) | **Reject** | Window regions do not clip DWM thumbnail content (isolated test), and hosts cost more per tick than eight thumbnail updates. |
-| **C0** (synthetic GPU snapshots) | **Feasible; visual proof inconclusive** | Curve fit is within 0.49 px; the compositor timeline needs one start commit. On-screen marker samples did not match. |
-| **C1** (real capture) | **Blocked** | Implemented and unit-tested; the desktop is locked, so Desktop Duplication delivers no frames. |
+| **C0** (synthetic GPU snapshots) | **Feasible, verified** | Curve fit within 0.49 px; compositor timeline needs one start commit; on-screen markers match 12/12. |
+| **C1** (real capture) | **Validated** | Clean frame acquired in 15.7 ms, GPU copy 0.77 ms, presented with 18/18 marker matches. |
 | **C2** (cache) | **Implemented** | Pure cache with fake clock; 30-switch simulation, hit rate 0.233. |
 
 ## A · Existing path and A1
@@ -94,26 +93,40 @@ matched the phase. Verdict: `reject_no_useful_gain`.
   16.6 ms median once the display was awake. During an earlier stretch the
   desktop stopped presenting (`DwmFlush` ≈253 ms, all `BitBlt` black); the
   scenario now falls back to a QPC pacer at the refresh period and says so.
-- **Pixel verification is inconclusive.** Marker samples read dark blends
-  (roughly 20 % of the expected colors) while the surface readback is correct
-  (`[40,40,230,255]`, `[80,200,40,255]`, same device). Content creation and
-  curve math are proven; that the pixels reach the screen in the expected place
-  is not.
+- **Pixel verification passes.** After normalizing the screen readback from
+  BGRA to RGB, all 12 sampled markers match their expected fixture colors
+  (the earlier 7/12 and 0/12 results were channel-order and lock-screen
+  artifacts). The surface readback (`[40,40,230,255]`,
+  `[80,200,40,255]`, same device) agrees: the content is correct both in the
+  surface and on screen.
 
 ## C1 · Real capture
 
-Implemented with a typed capture session, generation-tagged frames, a scope
-guard that releases each acquisition exactly once, GPU copy to a private
-texture, a presentation overlay with an interface fallback chain
-(`IDCompositionDevice3` → `2` → base, swap-chain path) and marker verification.
+Validated on the unlocked desktop with the two-workspace fixture scene:
 
-Interactive results: `AcquireNextFrame` returned `DXGI_ERROR_WAIT_TIMEOUT`
-(0x887A0027) for the whole budget on every attempt; after the display was woken
-once, capture advanced but presentation failed on a missing
-`IDCompositionDevice2` (fixed afterwards); the latest run reports a locked
-session (`LockApp`) and no frames at all. Device init is ≈32 ms, duplication
-≈0.7 ms, output lookup ≈0.3 ms. **No clean image was acquired on demand in this
-environment, so C1 cannot be qualified.** Rerun on an unlocked desktop.
+| Phase | Measured |
+|---|---|
+| Output lookup | 0.26 ms |
+| D3D11 device | 47.11 ms |
+| Duplication setup | 0.65 ms |
+| First frame (`AcquireNextFrame`) | 15.7 ms waited, no timeout |
+| GPU copy to private texture | 0.77 ms (9,216,000 bytes) |
+| Presentation submit | 4.58 ms |
+
+- The private copy was usable and presented through a composition swap chain
+  on the base `IDCompositionDevice` (this machine has no
+  `IDCompositionDevice2`); 18/18 marker samples matched within tolerance 8 and
+  presentation covered the first frame.
+- Marker readback (16.4 ms) is verification-only and stays out of the switch
+  path.
+- The capture is flattened: taskbar inside the capture, wallpaper present,
+  cursor delivered separately (not baked in), notifications and other apps not
+  identifiable from pixels. The probe's own overlay appears in later captures
+  (`probe_overlay_duplicated=true`), which is exactly why the departure image
+  must be requested before any overlay or cloak change.
+- The frame arrived well inside the 250 ms budget: **C can acquire a clean
+  image on demand** in this scene. Device initialization dominates the setup
+  cost.
 
 ## C2 · Snapshot cache
 
@@ -131,11 +144,11 @@ allocation 31.64 MiB (a single 4K image); final retained/transient 0.
   emulation, not the installed application.
 - B's tearing check is unverified without a high-speed camera; the clipping and
   cost rejections do not depend on it.
-- C0's on-screen verification is inconclusive; C1's interactive path is
-  unvalidated. C1 additionally needs an unlocked session.
-- Mid-session the display went to sleep and later the session locked. Runs made
-  in that state are marked accordingly; the pacer fallback is recorded in each
-  report.
+- C0 and C1 measure the probe's own composition and capture paths. Binding them
+  to the WM's cloak, reveal and recovery sequence is still untested.
+- The display went to sleep and the session locked partway through the work.
+  Earlier runs made in that state are marked in their reports; the final C0 and
+  C1 results above come from the unlocked, presenting desktop.
 
 ## What to do next
 
@@ -145,8 +158,9 @@ allocation 31.64 MiB (a single 4K image); final retained/transient 0.
    WM test build before any claim.
 2. **B** should not be pursued further: the clipping primitive does not work and
    the movement is slower.
-3. **C0** stays viable for the curve/timeline part; the presentation visibility
-   needs one more focused check (marker sampling with the overlay raised above
-   the fixtures, or a camera).
-4. **C1** must be rerun on an unlocked desktop before any C decision. Do not add
-   D until C1 passes.
+3. **C** now has both halves proven in isolation: the curve/timeline path
+   (C0) and real capture with presentation (C1). The next step is C2
+   population from a real departure capture and the unchanged-readiness
+   barrier, then the overlap scheduling; D only after that.
+4. **A1** and C are independent: A1 should be trialled first because it is the
+   smallest change and needs no capture pipeline.

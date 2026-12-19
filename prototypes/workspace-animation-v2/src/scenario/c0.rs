@@ -2213,9 +2213,10 @@ impl ScreenPatch {
     let mut count = 0.0_f64;
 
     for pixel in self.bgra.as_chunks::<4>().0 {
-      sum.0 += f64::from(pixel[0]);
+      // The buffer is BGRA; return RGB to match the fixture palette.
+      sum.0 += f64::from(pixel[2]);
       sum.1 += f64::from(pixel[1]);
-      sum.2 += f64::from(pixel[2]);
+      sum.2 += f64::from(pixel[0]);
       count += 1.0;
     }
 

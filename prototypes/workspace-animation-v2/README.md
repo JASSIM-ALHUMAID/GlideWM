@@ -12,11 +12,12 @@ reports; automated checks only build and unit-test it.
 
 ## Status
 
-All five scenarios are implemented. The measured outcome is in
-[`prototype-results.md`](prototype-results.md): A1 starts one refresh interval
-earlier than A, B is rejected on clipping and cost, C0's curve fit is within
-0.49 px, C1 is blocked by a locked session, and C2 is simulated. The existing
-renderer remains the default; nothing here is enabled in the WM.
+All five scenarios are implemented and have results. The measured outcome is
+in [`prototype-results.md`](prototype-results.md): A1 starts one refresh
+interval earlier than A, B is rejected on clipping and cost, C0's curve fit is
+within 0.49 px with on-screen markers verified, C1 acquires and presents a real
+capture, and C2 is simulated. The existing renderer remains the default;
+nothing here is enabled in the WM.
 
 ## Attribution
 
