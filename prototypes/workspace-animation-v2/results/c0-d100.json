@@ -1,0 +1,425 @@
+{
+  "scenario": "c0",
+  "status": "ok",
+  "environment": {
+    "os_name": "Windows 11",
+    "os_version": "10.0",
+    "os_build": "26200",
+    "architecture": "x86_64",
+    "cpu": "AMD Ryzen 7 5700U with Radeon Graphics",
+    "gpu": "AMD Radeon(TM) Graphics",
+    "refresh_hz": 60.00096001536025,
+    "ac_power": true,
+    "battery_percent": 80,
+    "power_scheme": "Balanced",
+    "dpi": 96,
+    "monitors": [
+      {
+        "device": "\\\\.\\DISPLAY1",
+        "primary": true,
+        "bounds": {
+          "left": 0,
+          "top": 0,
+          "right": 1920,
+          "bottom": 1200
+        },
+        "work_area": {
+          "left": 8,
+          "top": 8,
+          "right": 1864,
+          "bottom": 1192
+        },
+        "dpi": 96
+      }
+    ],
+    "uiaccess": false,
+    "git_sha": "6f280a30369ea0c32ede4eedc126b06d5362ef12",
+    "git_dirty": true,
+    "rustc_version": "rustc 1.101.0-nightly (19833af72 2026-10-20)",
+    "built_at": "2026-12-19T02:06:59Z",
+    "collected_at": "2026-12-19T02:09:30Z"
+  },
+  "options": {
+    "capture_timeout": 250.0,
+    "duration": 100.0,
+    "fullscreen": false,
+    "out": "results\\c0-d100.json",
+    "scenario": "c0",
+    "seed": 0,
+    "slow": 150.0,
+    "switches": 30,
+    "warmups": 5,
+    "watchdog": 120000.0,
+    "windows": 8
+  },
+  "switches": [
+    {
+      "switch_id": 1,
+      "requested_backend": "c0",
+      "actual_backend": "c0",
+      "window_count": 2,
+      "cache_age_ms": null,
+      "capture_ms": null,
+      "cover_ack_ms": null,
+      "release_ms": null,
+      "last_settle_ms": null,
+      "first_submit_ms": 0.1771,
+      "first_visible_motion_ms": 0.1757,
+      "motion_end_ms": 311.8106,
+      "native_visible_ms": null,
+      "overlay_removed_ms": null,
+      "max_gap_ms": 57.2353,
+      "duplicate_frames": 0,
+      "gpu_copy_ms": null,
+      "peak_bytes": null,
+      "fallback_reason": null,
+      "outcome": "completed"
+    },
+    {
+      "switch_id": 2,
+      "requested_backend": "c0",
+      "actual_backend": "c0",
+      "window_count": 2,
+      "cache_age_ms": null,
+      "capture_ms": null,
+      "cover_ack_ms": null,
+      "release_ms": null,
+      "last_settle_ms": null,
+      "first_submit_ms": 0.0346,
+      "first_visible_motion_ms": null,
+      "motion_end_ms": 254.4644,
+      "native_visible_ms": null,
+      "overlay_removed_ms": null,
+      "max_gap_ms": null,
+      "duplicate_frames": null,
+      "gpu_copy_ms": null,
+      "peak_bytes": null,
+      "fallback_reason": null,
+      "outcome": "completed"
+    }
+  ],
+  "notes": [
+    {
+      "curve": {
+        "cap_reached": false,
+        "duration_ms": 100.0,
+        "max_boundary_jump_progress": 5.277689807403618e-8,
+        "max_error_first_150ms_progress": 0.00024356975035433326,
+        "max_error_first_150ms_px": 0.4832423847029972,
+        "max_error_progress": 0.00024356975035433326,
+        "max_error_px": 0.4832423847029972,
+        "met_target": true,
+        "reference": "cubic-bezier(0.22, 1.0, 0.36, 1.0), port of packages/wm/src/animation/bezier.rs",
+        "reference_progress": [
+          0.0,
+          0.04500578029514004,
+          0.08907233405585648,
+          0.13213817922895327,
+          0.17414397895910882,
+          0.21503347690491326,
+          0.2547544337478934,
+          0.2932595293325267,
+          0.330507193458669,
+          0.3664623294911241,
+          0.4010968987812409,
+          0.43439034024221973,
+          0.4663298078151365,
+          0.49691021828831083,
+          0.52613411211043,
+          0.5540110140615733,
+          0.5805578294535392,
+          0.6057972681959285,
+          0.6297576863647621,
+          0.6524722321639009,
+          0.6739780744947794,
+          0.694315632343901,
+          0.7135278289825923,
+          0.7316593899840432,
+          0.7487561989237259,
+          0.7648647197493044,
+          0.7800314904700145,
+          0.7943026891879182,
+          0.8077237706362796,
+          0.8203391692868023,
+          0.8321920636676252,
+          0.8433241956976042,
+          0.8537757384775136,
+          0.8635852059748327,
+          0.872789398295182,
+          0.8814233766641807,
+          0.8895204627785418,
+          0.8971122577703848,
+          0.9042286766239431,
+          0.9108979944609528,
+          0.9171469016517528,
+          0.9230005652026068,
+          0.9284826943108513,
+          0.9336155570058828,
+          0.9384202532992189,
+          0.9429164808732625,
+          0.947122803069492,
+          0.9510566662036188,
+          0.9547344641227976,
+          0.9581716003823131,
+          0.9613825478043228,
+          0.9643809052708798,
+          0.9671794516746823,
+          0.9697901970068882,
+          0.9722244306045298,
+          0.9744927666128559,
+          0.9766051867422364,
+          0.9785710804167116,
+          0.9803992824232197,
+          0.9820981081781005,
+          0.9836754011344188,
+          0.985138503709868,
+          0.9864943797924313,
+          0.9877495765628139,
+          0.9889102666524762,
+          0.9899822716389436,
+          0.9909710839772238,
+          0.9918818874694026,
+          0.9927195763692477,
+          0.9934887732133266,
+          0.9941938454648511,
+          0.9948389210512434,
+          0.9954279028713664,
+          0.9959644823434644,
+          0.9964521520601956,
+          0.9968942176126772,
+          0.99729380864125,
+          0.9976538891666809,
+          0.9979772672517804,
+          0.9982666040398898,
+          0.9985244222134055,
+          0.9987531139124328,
+          0.9989549481507943,
+          0.9991320777639489,
+          0.9992865459208924,
+          0.9994202922298105,
+          0.9995351584651025,
+          0.9996328939414187,
+          0.9997151605585061,
+          0.9997835375389494,
+          0.9998395258793199,
+          0.9998845525337694,
+          0.9999199743477598,
+          0.9999470817583593,
+          0.9999671022763683,
+          0.999981203764473,
+          0.9999904975246143,
+          0.9999960412219291,
+          0.9999988415524264,
+          0.9999998569725161,
+          1.0
+        ],
+        "reference_samples": 101,
+        "segment_cap": 32,
+        "segment_count": 7,
+        "segments": [
+          {
+            "begin_ms": 0.0,
+            "c0": 0.0,
+            "c1": 45.45454406738281,
+            "c2": -461.39117431640625,
+            "c3": -7350.90283203125,
+            "end_ms": 11.3,
+            "max_error_at_ms": 5.9,
+            "max_error_progress": 0.00022525136748174912,
+            "max_error_px": 0.44689871308379026
+          },
+          {
+            "begin_ms": 11.3,
+            "c0": 0.44411471486091614,
+            "c1": 32.2111930847168,
+            "c2": -708.2479858398438,
+            "c3": 4760.05908203125,
+            "end_ms": 22.700000000000003,
+            "max_error_at_ms": 16.8,
+            "max_error_progress": 0.00020895324521141845,
+            "max_error_px": 0.4145632384994542
+          },
+          {
+            "begin_ms": 22.700000000000003,
+            "c0": 0.7263306975364685,
+            "c1": 17.91899299621582,
+            "c2": -512.2986450195312,
+            "c3": 6606.59521484375,
+            "end_ms": 38.199999999999996,
+            "max_error_at_ms": 30.7,
+            "max_error_progress": 0.0002202905731375493,
+            "max_error_px": 0.4370564971048978
+          },
+          {
+            "begin_ms": 38.199999999999996,
+            "c0": 0.905597448348999,
+            "c1": 6.799436569213867,
+            "c2": -212.10617065429688,
+            "c3": 3100.609130859375,
+            "end_ms": 51.199999999999996,
+            "max_error_at_ms": 44.599999999999994,
+            "max_error_progress": 0.00008498741468332405,
+            "max_error_px": 0.1686150307317149
+          },
+          {
+            "begin_ms": 51.199999999999996,
+            "c0": 0.9649562239646912,
+            "c1": 2.856685161590576,
+            "c2": -95.84532928466797,
+            "c3": 1480.7967529296875,
+            "end_ms": 61.977914110429445,
+            "max_error_at_ms": 56.48916155419222,
+            "max_error_progress": 0.00001893196436975053,
+            "max_error_px": 0.037561017309585054
+          },
+          {
+            "begin_ms": 61.977914110429445,
+            "c0": 0.986465573310852,
+            "c1": 1.3067028522491455,
+            "c2": -49.447181701660156,
+            "c3": 829.54296875,
+            "end_ms": 70.6601226993865,
+            "max_error_at_ms": 66.26912065439672,
+            "max_error_progress": 4.2496932445290625e-6,
+            "max_error_px": 0.00843139139714566
+          },
+          {
+            "begin_ms": 70.6601226993865,
+            "c0": 0.9946261644363403,
+            "c1": 0.5494748950004578,
+            "c2": -18.727920532226562,
+            "c3": 212.76980590820312,
+            "end_ms": 100.0,
+            "max_error_at_ms": 77.54601226993866,
+            "max_error_progress": 0.00024356975035433326,
+            "max_error_px": 0.4832423847029972
+          }
+        ],
+        "slide_distance_px": 1984.0,
+        "target_error_px": 1.0,
+        "worst_1ms_sample": {
+          "at_ms": 78,
+          "error_progress": 0.00024283378730594052,
+          "error_px": 0.481782234014986,
+          "fitted": 0.9977344334644744,
+          "reference": 0.9979772672517804
+        }
+      }
+    },
+    {
+      "arms": {
+        "timeline": {
+          "cancelled": false,
+          "duplicate_frames": 0,
+          "first_motion_ms": null,
+          "first_submit_ms": 0.035,
+          "flush_failures": 0,
+          "frames_waited": 1,
+          "interval_ms": null,
+          "motion_end_ms": 254.464,
+          "name": "timeline",
+          "setup_ms": 0.075,
+          "submit_ms": {
+            "count_gt_25ms": 0,
+            "count_gt_33ms": 0,
+            "max": 0.0367,
+            "median": 0.0367,
+            "n": 1,
+            "p95": 0.0367,
+            "p99": 0.0367
+          },
+          "ticks": 0
+        },
+        "worker": {
+          "cancelled": false,
+          "duplicate_frames": 0,
+          "first_motion_ms": 0.176,
+          "first_submit_ms": 0.177,
+          "flush_failures": 0,
+          "frames_waited": 2,
+          "interval_ms": {
+            "count_gt_25ms": 1,
+            "count_gt_33ms": 1,
+            "max": 57.2353,
+            "median": 0.1556,
+            "n": 2,
+            "p95": 57.2353,
+            "p99": 57.2353
+          },
+          "motion_end_ms": 311.811,
+          "name": "worker",
+          "setup_ms": 0.02,
+          "submit_ms": {
+            "count_gt_25ms": 0,
+            "count_gt_33ms": 0,
+            "max": 0.033,
+            "median": 0.0043,
+            "n": 2,
+            "p95": 0.033,
+            "p99": 0.033
+          },
+          "ticks": 2
+        }
+      }
+    },
+    {
+      "commits": {
+        "cancellation": 0,
+        "setup": 3,
+        "teardown": 1,
+        "timeline_start": 1,
+        "total": 8,
+        "worker_ticks": 3
+      }
+    },
+    {
+      "commit_ledger": "setup = the scene build plus one start pose per arm; worker_ticks = one per paced frame plus the endpoint frame; timeline_start = the single commit that starts both offset animations; cancellation = one when the cancel key stopped an arm; teardown = the final detach commit"
+    },
+    {
+      "pixel_verification": "none: C0 does not capture the screen; the timeline's visual correctness rests on the fitted-curve error reported above and on the orchestrator watching the run"
+    },
+    {
+      "teardown_errors": []
+    },
+    {
+      "switch_rows": "the rows describe the two animation arms over two synthetic workspaces, not real workspace switches; the timeline arm has no per-tick samples by design"
+    },
+    {
+      "arm_fields": "setup_ms: worker = the start-pose commit, timeline = start pose, animation construction and the single start commit; the timeline submit_ms is that one start commit"
+    },
+    {
+      "content": "two IDCompositionSurfaces (B8G8R8A8_UNORM, premultiplied) filled from D3D11 textures, bound with SetContent"
+    },
+    {
+      "options_used": {
+        "duration_ms": 100.0,
+        "fullscreen": false,
+        "unused": [
+          "windows",
+          "slow_ms",
+          "warmups",
+          "switches",
+          "capture_timeout_ms",
+          "seed"
+        ]
+      }
+    },
+    {
+      "dip_scale": 1.0,
+      "driver": "hardware",
+      "monitor": {
+        "bottom": 1200,
+        "left": 0,
+        "right": 1920,
+        "top": 0
+      },
+      "overlay": {
+        "bottom": 960,
+        "left": 320,
+        "right": 1600,
+        "top": 240
+      },
+      "slide_distance_px": 1984
+    }
+  ]
+}

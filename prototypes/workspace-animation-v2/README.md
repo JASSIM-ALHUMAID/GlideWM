@@ -10,6 +10,14 @@ The probe is a Rust workspace with its own manifest and lockfile. It runs
 interactive experiments on one Windows desktop and writes structured JSON
 reports; automated checks only build and unit-test it.
 
+## Status
+
+All five scenarios are implemented. The measured outcome is in
+[`prototype-results.md`](prototype-results.md): A1 starts one refresh interval
+earlier than A, B is rejected on clipping and cost, C0's curve fit is within
+0.49 px, C1 is blocked by a locked session, and C2 is simulated. The existing
+renderer remains the default; nothing here is enabled in the WM.
+
 ## Attribution
 
 Parts are reused and cleaned up from the V1 DirectComposition probe in
@@ -32,18 +40,19 @@ the slow-move fixture behavior.
 | `src/lib.rs` | Module declarations. |
 | `src/metrics.rs` | QPC clock, process CPU time and nearest-rank `Stats`. |
 | `src/geometry.rs` | `slide_offsets` and `clip_host_region` for horizontal slides. |
-| `src/curve.rs` | GlideWM easing sampled at 1 ms (FILL by C0). |
+| `src/curve.rs` | GlideWM easing at 1 ms and the piecewise-cubic DirectComposition fit. |
 | `src/fixtures.rs` | Fixture scene painting, fixture windows and messages, test area. |
 | `src/report.rs` | `Environment` fingerprint, `SwitchRow`, `Report` and the JSON writer. |
 | `src/compose.rs` | Overlay host, DirectComposition wrapper, message pump and ESC cancel key. |
-| `src/hosts.rs` | Thumbnail hosts (FILL by B). |
-| `src/capture_duplication.rs` | Desktop Duplication session (FILL by C1). |
-| `src/cache.rs` | Snapshot cache (FILL by C2). |
+| `src/hosts.rs` | Top-level thumbnail hosts for B. |
+| `src/capture_duplication.rs` | Desktop Duplication capture session for C1. |
+| `src/cache.rs` | Snapshot cache for C2. |
 | `src/scenario/mod.rs` | `Options`, `Scenario`, dispatch and the payload contract. |
-| `src/scenario/{a,b,c0,c1,cache}.rs` | Scenario implementations (FILL by the respective agents). |
+| `src/scenario/{a,b,c0,c1,cache}.rs` | Scenario implementations. |
 | `src/bin/wa2-helper.rs` | Foreign fixture window owner with parent-death check. |
 | `src/bin/wa2-probe.rs` | CLI, watchdog, cancel key, overlay host, dispatch and report write. |
 | `results/` | JSON reports of interactive runs. |
+| `prototype-results.md` | Measured outcome and decision report. |
 
 ## Build and check
 
