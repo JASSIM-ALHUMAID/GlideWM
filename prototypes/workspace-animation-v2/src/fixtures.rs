@@ -482,7 +482,11 @@ unsafe extern "system" fn fixture_proc(
   lparam: LPARAM,
 ) -> LRESULT {
   match message {
-    WM_NCCREATE => LRESULT(1),
+    WM_NCCREATE => {
+      // The default procedure stores the window title from the
+      // `CREATESTRUCT`; skipping it leaves the title empty.
+      DefWindowProcW(window, message, wparam, lparam)
+    }
     WM_PAINT => {
       let mut paint = PAINTSTRUCT::default();
       let hdc = BeginPaint(window, &raw mut paint);
