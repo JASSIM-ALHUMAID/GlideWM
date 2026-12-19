@@ -1,7 +1,7 @@
 # workspace-animation-v2
 
 Standalone probe for the V2 workspace-animation investigation described in
-[`GlideWM-Workspace-Animation-Prototype-V2.md`](../../GlideWM-Workspace-Animation-Prototype-V2.md).
+[`prototype-plan.md`](prototype-plan.md).
 It lives outside the GlideWM workspace (`packages/*`) so it never affects the
 normal WM build, and follows the repository toolchain pin
 ([`rust-toolchain.toml`](../../rust-toolchain.toml), `nightly-2026-10-21`).
